@@ -32,26 +32,29 @@ def utcnow():
 
 
 def _save_appointment_if_needed(session, final_profile, ended_time, session_id, notes, db):
-    """Save appointment + lead when booking is confirmed. Prevents duplicates and stores confirmed contact details."""
-    booking_ready = final_profile.get("booking_ready", False)
-    visit_interest = final_profile.get("visit_interest", "")
+    """Save appointment + lead ONLY when all mandatory booking preconditions and slot availability pass."""
+    booking_ready = bool(final_profile.get("booking_ready", False))
+    final_confirmed = bool(final_profile.get("final_booking_confirmed", False))
     visit_slot = final_profile.get("visit_slot")
 
     if final_profile.get("slot_conflict"):
         return None
 
-    should_book = bool(booking_ready)
-    if not should_book:
+    # Enforce mandatory backend preconditions before creating a new appointment
+    if not (booking_ready and final_confirmed):
         return None
 
     cust_phone = session.customer_phone or final_profile.get("customer_phone")
     has_real_phone = bool(cust_phone and cust_phone not in ["+91 98450 12345", "", None])
-    phone_confirmed = bool(final_profile.get("phone_confirmed") or has_real_phone)
+    phone_confirmed = bool(final_profile.get("phone_confirmed") and has_real_phone)
     effective_phone = cust_phone if has_real_phone else None
 
     cust_email = final_profile.get("customer_email")
     email_confirmed = bool(final_profile.get("email_confirmed") and cust_email)
     effective_email = cust_email if email_confirmed else None
+
+    if not (phone_confirmed and effective_phone and email_confirmed and effective_email):
+        return None
 
     # 1. If an appointment for this session was already created, update it instead of creating duplicates
     existing_for_session = db.query(Appointment).filter(
@@ -79,30 +82,30 @@ def _save_appointment_if_needed(session, final_profile, ended_time, session_id, 
             existing_for_session.customer_name = session.customer_name
         return existing_for_session
 
-    # Determine slot datetime
-    raw_dt = final_profile.get("visit_date_iso") or final_profile.get("visit_slot")
-    if raw_dt:
-        try:
-            slot_dt = datetime.datetime.fromisoformat(str(raw_dt))
-        except Exception:
-            slot_dt = ended_time + datetime.timedelta(days=2)
-    else:
-        slot_dt = ended_time + datetime.timedelta(days=2)
+    # Require explicit validated visit_date_iso (never fabricate a default date/time)
+    raw_dt = final_profile.get("visit_date_iso")
+    if not raw_dt:
+        return None
+    try:
+        slot_dt = datetime.datetime.fromisoformat(str(raw_dt))
+    except Exception:
+        return None
 
-    # Find best matching property
-    loc = final_profile.get("location") or "Whitefield"
-    prop_name = final_profile.get("property_name") or ""
+    # Recheck slot availability immediately before insertion
+    from app.services.appointment_service import validate_slot
+    is_valid_slot, _, _ = validate_slot(db=db, candidate_dt=slot_dt)
+    if not is_valid_slot:
+        return None
+
+    # Require explicit valid property selected from database (never fabricate a default property)
+    prop_name = (final_profile.get("property_name") or "").strip()
     if not prop_name:
-        q = db.query(Property)
-        if loc.lower() != "all":
-            q = q.filter(Property.location.ilike(f"%{loc}%"))
-        bhk = final_profile.get("bhk")
-        if bhk:
-            q = q.filter(Property.bhk == bhk)
-        p = q.first()
-        prop_name = p.name if p else "DreamSpace Properties Property"
-        if p:
-            loc = p.location
+        return None
+    matched_prop = db.query(Property).filter(Property.name.ilike(prop_name)).first()
+    if not matched_prop:
+        return None
+    prop_name = matched_prop.name
+    loc = matched_prop.location
 
     # Duplicate check: same phone + property within 30 min window (if real phone)
     if has_real_phone:
@@ -512,10 +515,22 @@ async def process_call_audio(
 
 @router.post("/{session_id}/end", response_model=CallEndResponse)
 def end_call(session_id: str, background_tasks: BackgroundTasks, req: Optional[CallEndRequest] = None, db: Session = Depends(get_db)):
-    """End the call session, compute summary and outcome, update CRM records."""
+    """End the call session idempotently, compute summary and outcome once, update CRM records."""
     session = db.query(CallSession).filter(CallSession.session_id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail=f"Call session '{session_id}' not found")
+
+    final_profile = session.extracted_profile or {}
+
+    # Idempotency guard: if already completed with summary, return stored summary without regenerating
+    if session.status == "completed" and session.summary:
+        return {
+            "session_id": session_id,
+            "summary": session.summary,
+            "outcome": session.outcome or "Information Provided",
+            "duration_seconds": session.duration_seconds or 10,
+            "final_profile": final_profile,
+        }
 
     past_messages = (
         db.query(ChatMessage)
@@ -525,9 +540,7 @@ def end_call(session_id: str, background_tasks: BackgroundTasks, req: Optional[C
     )
     history = [{"role": m.role, "content": m.content} for m in past_messages]
 
-    final_profile = session.extracted_profile or {}
-
-    # Generate summary & outcome
+    # Generate summary & outcome once
     summary_data = gemini_sales_service.generate_call_summary(history, final_profile)
     summary_text = summary_data["summary"]
     outcome_text = summary_data["outcome"]

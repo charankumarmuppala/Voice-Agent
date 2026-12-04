@@ -205,9 +205,9 @@ class TestConversationalIntelligence(unittest.TestCase):
             f"/api/calls/{sid}/message",
             json={"message": "My name is Arjun, 3 BHK in Whitefield under 1.5 Cr"},
         )
-        # Book without date or time -> must ask when available, NOT create appointment yet
+        # Book without date or time -> must ask for date, NOT create appointment yet
         r1 = self.client.post(f"/api/calls/{sid}/message", json={"message": "Book an appointment."}).json()
-        self.assertIn("when would you be available", r1["reply"].lower())
+        self.assertIn("which date", r1["reply"].lower())
         self.assertIsNone(r1["appointment_id"])
         self.assertEqual(self.db.query(Appointment).count(), 0)
 
@@ -221,7 +221,7 @@ class TestConversationalIntelligence(unittest.TestCase):
         self.assertIn("phone number", r3["reply"].lower())
         self.assertEqual(self.db.query(Appointment).count(), 0)
 
-        # Phone -> readback -> confirm -> Email -> readback -> confirm -> DB appointment created!
+        # Phone -> readback -> confirm -> Email -> readback -> confirm -> CONFIRM_FINAL_BOOKING -> Yes -> DB appointment created!
         r4 = self.client.post(f"/api/calls/{sid}/message", json={"message": "9845012346"}).json()
         self.assertIn("is that correct", r4["reply"].lower())
         r5 = self.client.post(f"/api/calls/{sid}/message", json={"message": "Yes"}).json()
@@ -229,7 +229,12 @@ class TestConversationalIntelligence(unittest.TestCase):
         r6 = self.client.post(f"/api/calls/{sid}/message", json={"message": "arjun@example.com"}).json()
         self.assertIn("is that correct", r6["reply"].lower())
         r7 = self.client.post(f"/api/calls/{sid}/message", json={"message": "Yes"}).json()
-        self.assertIsNotNone(r7["appointment_id"])
+        self.assertIsNone(r7["appointment_id"])
+        self.assertEqual(r7["extracted_profile"]["conv_state"], "CONFIRM_FINAL_BOOKING")
+        self.assertEqual(self.db.query(Appointment).count(), 0)
+
+        r8 = self.client.post(f"/api/calls/{sid}/message", json={"message": "Yes, confirm it"}).json()
+        self.assertIsNotNone(r8["appointment_id"])
         self.assertEqual(self.db.query(Appointment).count(), 1)
 
     def test_05_unavailable_slot_and_cancellation(self):

@@ -198,6 +198,8 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
   const currentAudioRef = useRef(null);
   const speakRequestIdRef = useRef(0);
   const lastSubmittedRef = useRef({ text: '', time: 0 });
+  const endingCallRef = useRef(false);
+  const callEndedNotifiedRef = useRef(false);
 
   useEffect(() => {
     callActiveRef.current = callActive;
@@ -604,6 +606,9 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
       } catch (e) {}
 
       clearSilenceTimers();
+      endingCallRef.current = false;
+      callEndedNotifiedRef.current = false;
+      setBookingId(null);
       speechFragmentsRef.current = [];
       setLiveHeardText('');
       setSentenceStatus('Listening...');
@@ -651,8 +656,10 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     }
   }
 
-  // End Call Session
+  // End Call Session (idempotent against double clicks or TTS callback + manual click)
   async function handleEndCall() {
+    if (endingCallRef.current) return;
+    endingCallRef.current = true;
     clearSilenceTimers();
     if (keepAliveIntervalRef.current) {
       clearInterval(keepAliveIntervalRef.current);
@@ -687,15 +694,18 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     if (sessionIdRef.current) {
       try {
         const endRes = await endCall(sessionIdRef.current);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: Date.now(),
-            sender: 'system',
-            text: `Call ended (${endRes.duration_seconds}s). Summary: ${endRes.summary} [Outcome: ${endRes.outcome}]`,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          }
-        ]);
+        if (!callEndedNotifiedRef.current) {
+          callEndedNotifiedRef.current = true;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: Date.now(),
+              sender: 'system',
+              text: `Call ended (${endRes.duration_seconds}s). Summary: ${endRes.summary} [Outcome: ${endRes.outcome}]`,
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            }
+          ]);
+        }
         if (endRes.final_profile) {
           setProfile(endRes.final_profile);
         }

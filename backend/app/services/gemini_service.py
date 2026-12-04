@@ -409,11 +409,13 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
     prev_ptype = updated.get("property_type")
 
     # 2. Location extraction
+    loc_matched = False
     for loc in ["whitefield", "electronic city", "sarjapur", "hebbal", "yelahanka"]:
         if loc in low:
             updated["location"] = loc.title()
+            loc_matched = True
             break
-    if any(w in low for w in ["anywhere", "any location", "no preference", "all locations", "all bangalore", "ఎక్కడైనా", "ಎಲ್ಲಿಯಾದರೂ", "कहीं भी"]):
+    if not loc_matched and any(w in low for w in ["anywhere", "any location", "no preference", "all locations", "all bangalore", "bangalore", "bengaluru", "ఎక్కడైనా", "ಎಲ್ಲಿಯಾದರೂ", "कहीं भी"]):
         updated["location"] = "all"
 
     # 3. BHK extraction (supports 3BHK, 3 BHK, three bhk, etc.)
@@ -694,15 +696,15 @@ def generate_recommendation_reply(
         p2_info_hi = f" और {p2.name} {format_inr(p2.price)} में"
 
         if is_te:
-            return f"మీ అవసరాలకు తగినట్లుగా, {p1.location}లో {p1.name} {p1.bhk} BHK ప్రాపర్టీ {p1_price}కి{p2_info_te} అందుబాటులో ఉన్నాయి. మీరు సైట్ విజిట్ షెడ్యూల్ చేయాలనుకుంటున్నారా?"
+            return f"మీ అవసరాలకు తగినట్లుగా, {p1.location}లో {p1.name} {p1.bhk} BHK ప్రాపర్టీ {p1_price}కి{p2_info_te} అందుబాటులో ఉన్నాయి. వీటి వివరాలు, పోలిక లేదా సైట్ విజిట్ కావాలా?"
         elif is_kn:
-            return f"ನಿಮ್ಮ ಅಗತ್ಯಕ್ಕೆ ತಕ್ಕಂತೆ, {p1.location}ನಲ್ಲಿ {p1.name} {p1.bhk} BHK ಪ್ರಾಪರ್ಟಿ {p1_price}ಗೆ{p2_info_kn} ಅತ್ಯುತ್ತಮ ಆಯ್ಕೆಯಾಗಿದೆ. ನೀವು ಸೈಟ್ ಭೇಟಿ ನೀಡಲು ಬಯಸುತ್ತೀರಾ?"
+            return f"ನಿಮ್ಮ ಅಗತ್ಯಕ್ಕೆ ತಕ್ಕಂತೆ, {p1.location}ನಲ್ಲಿ {p1.name} {p1.bhk} BHK ಪ್ರಾಪರ್ಟಿ {p1_price}ಗೆ{p2_info_kn} ಲಭ್ಯವಿದೆ. ಇವುಗಳ ವಿವರಗಳು, ಹೋಲಿಕೆ ಅಥವಾ ಸೈಟ್ ಭೇಟಿ ಬೇಕೇ?"
         elif is_hi:
-            return f"आपकी पसंद के अनुसार, {p1.location} में {p1.name} {p1.bhk} BHK प्रॉपर्टी {p1_price} में{p2_info_hi} उपलब्ध है। क्या आप साइट विजिट करना चाहेंगे?"
+            return f"आपकी पसंद के अनुसार, {p1.location} में {p1.name} {p1.bhk} BHK प्रॉपर्टी {p1_price} में{p2_info_hi} उपलब्ध है। क्या आप इनकी जानकारी, तुलना, और विकल्प देखना चाहेंगे या विजिट शेड्यूल करना चाहेंगे?"
         elif is_ta:
-            return f"உங்கள் விருப்பத்திற்கேற்ப, {p1.location} ல் உள்ள {p1.name} {p1.bhk} BHK சொத்து {p1_price} க்கு கிடைக்கிறது. தளப் பார்வையை பதிவு செய்யலாமா?"
+            return f"உங்கள் விருப்பத்திற்கேற்ப, {p1.location} ல் உள்ள {p1.name} {p1.bhk} BHK சொத்து {p1_price} க்கு கிடைக்கிறது. விவரங்கள், ஒப்பீடு அல்லது தளப் பார்வை வேண்டுமா?"
         else:
-            return f"Based on your requirements{h_comma}, I recommend {p1.name} in {p1.location} offering {p1.bhk} BHK at {p1_price}{p2_info}. Would you like to know more about either of these or schedule a site visit?"
+            return f"Based on your requirements{h_comma}, I found {p1.name} in {p1.location} ({p1.bhk} BHK at {p1_price}){p2_info}. Would you like to explore their details, compare them, see more options, or schedule a visit?"
     else:
         loc = profile.get("location", "Bangalore")
         bhk = profile.get("bhk", "specified")
@@ -1115,30 +1117,26 @@ class GeminiSalesService:
                 "recommended_properties": rag_properties
             }
 
-        # Handle email confirmation
+        # Handle email confirmation -> transition to mandatory CONFIRM_FINAL_BOOKING stage
         if (state == "CONFIRM_EMAIL" or (merged_profile.get("unconfirmed_email") and not merged_profile.get("email_confirmed"))) and is_affirmative and not is_negative:
             merged_profile["email_confirmed"] = True
             merged_profile["customer_email"] = merged_profile.get("unconfirmed_email") or merged_profile.get("customer_email")
-            merged_profile["conv_state"] = "BOOKED"
-            merged_profile["booking_ready"] = True
+            merged_profile["conv_state"] = "CONFIRM_FINAL_BOOKING"
+            merged_profile["booking_ready"] = False
 
-            from app.config import settings
-            smtp_active = bool(settings.SMTP_USER and settings.SMTP_PASSWORD and settings.SMTP_USER != "your_email@gmail.com")
-
+            phone_val = merged_profile.get("customer_phone", "")
+            email_val = merged_profile.get("customer_email", "")
             if is_te:
-                reply_txt = f"చాలా ధన్యవాదాలు! {pname} కొరకు {slot}న మీ విజిట్ మరియు ఇమెయిల్ {merged_profile['customer_email']} కన్ఫర్మ్ అయ్యాయి. నేను మీకు ఇంకేమైనా సహాయం చేయగలనా?"
+                reply_txt = f"మీ ఇమెయిల్ {email_val} నిర్ధారించబడింది. దయచేసి తుది బుకింగ్ వివరాలను నిర్ధారించండి: {pname}, {slot}, ఫోన్ {phone_val}. నేను అపాయింట్‌మెంట్ కన్ఫర్మ్ చేయమంటారా?"
             elif is_kn:
-                reply_txt = f"ತುಂಬಾ ಧನ್ಯವಾದಗಳು! {slot}ಗೆ {pname} ಭೇಟಿ ಮತ್ತು ಇಮೇಲ್ {merged_profile['customer_email']} ಖಚಿತವಾಗಿದೆ. ನಾನು ನಿಮಗೆ ಬೇರೆ ಏನಾದರೂ ಸಹಾಯ ಮಾಡಬೇಕೇ?"
+                reply_txt = f"ನಿಮ್ಮ ಇಮೇಲ್ {email_val} ಖಚಿತವಾಗಿದೆ. ದಯವಿಟ್ಟು ಅಂತಿಮ ಬುಕಿಂಗ್ ವಿವರಗಳನ್ನು ಖಚಿತಪಡಿಸಿ: {pname}, {slot}, ಫೋನ್ {phone_val}. ನಾನು ಬುಕಿಂಗ್ ದೃಢೀಕರಿಸಲೇ?"
             elif is_hi:
-                reply_txt = f"बहुत धन्यवाद! {pname} के लिए {slot} की आपकी विजिट और ईमेल {merged_profile['customer_email']} कन्फर्म हो गए हैं। क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?"
+                reply_txt = f"आपका ईमेल {email_val} कन्फर्म हो गया है। कृपया अंतिम बुकिंग कन्फर्म करें: {pname}, {slot}, फ़ोन {phone_val}। क्या मैं अपॉइंटमेंट बुक कर दूँ?"
             elif is_ta:
-                reply_txt = f"நன்றி! {pname} பார்வை {slot} உறுதிப்படுத்தப்பட்டு புரோஷர் {merged_profile['customer_email']} க்கு அனுப்பப்படுகிறது. நான் உங்களுக்கு வேறு ஏதேனும் உதவி செய்ய வேண்டுமா?"
+                reply_txt = f"உங்கள் மின்னஞ்சல் {email_val} உறுதி செய்யப்பட்டது. இறுதி விவரங்களை உறுதிப்படுத்தவும்: {pname}, {slot}, தொலைபேசி {phone_val}. நான் பதிவு செய்யலாமா?"
             else:
-                if smtp_active:
-                    reply_txt = f"Thank you! Your email {merged_profile['customer_email']} is confirmed. Your visit to {pname} on {slot} has been officially booked, and your property brochure has been sent to your inbox. Is there anything else I can help you with?"
-                else:
-                    reply_txt = f"Thank you! Your email {merged_profile['customer_email']} is confirmed. Your visit to {pname} on {slot} has been booked and registered, and our concierge will connect with you directly. Is there anything else I can help you with?"
-            next_action = "BOOKED"
+                reply_txt = f"Thank you! Your email {email_val} is confirmed. Please confirm your final booking details: {pname} on {slot}, phone {phone_val}, and email {email_val}. Shall I confirm this appointment?"
+            next_action = "CONFIRM_FINAL_BOOKING"
             diff = {k: merged_profile[k] for k in ["customer_name", "location", "bhk", "budget", "budget_num", "customer_phone", "customer_email", "visit_interest", "visit_slot"] if merged_profile.get(k) and merged_profile.get(k) != current_profile.get(k)}
             return {
                 "reply": reply_txt,
@@ -1440,7 +1438,7 @@ class GeminiSalesService:
                         discussed.append(p.name)
                 extracted_facts["recommended_property_ids"] = shown_ids
                 extracted_facts["discussed_properties"] = discussed
-                if not extracted_facts.get("property_name"):
+                if len(rag_properties) == 1 and not extracted_facts.get("property_name"):
                     extracted_facts["property_name"] = rag_properties[0].name
 
         rag_context = ""
@@ -1540,54 +1538,16 @@ class GeminiSalesService:
                             else:
                                 reply_txt = "Thank you for choosing DreamSpace Properties! We look forward to your visit. Have a wonderful day. Goodbye!"
 
-                        elif (
-                            merged_profile.get("booking_ready")
-                            and merged_profile.get("property_name")
-                            and any(w in low_msg for w in ["visit", "tour", "book", "schedule", "see", "appointment", "saturday", "sunday", "tomorrow", "భేటి", "విజిಟ್", "ವಿಜಿಟ್", "विजिट"])
-                        ):
-                            if not has_real_phone:
-                                phone_in_reply = any(w in reply_txt.lower() for w in ["phone", "number", "contact", "ಮೊಬೈಲ್", "ಸಂಖ್ಯೆ", "मोबाइल", "नंबर", "నంబర్", "ఫోన్", "எண்"])
-                                if not phone_in_reply:
-                                    slot = merged_profile.get("visit_slot") or "this Saturday at 11 AM"
-                                    prop = merged_profile.get("property_name") or "the property"
-                                    if "telugu" in model_lang.lower():
-                                        reply_txt = f"{prop} కోసం {slot}న మీ విజిట్ షెడ్యూల్ చేయబడింది! కన్ఫర్మేషన్ వివరాలు పంపడానికి మీ మొబైల్ నంబర్ తెలియజేస్తారా?"
-                                    elif "kannada" in model_lang.lower():
-                                        reply_txt = f"{slot}ಗೆ {prop} ಭೇಟಿ ನಿಗದಿಯಾಗಿದೆ! ದೃಢೀಕರಣ ವಿವರಗಳನ್ನು ಕಳುಹಿಸಲು ನಿಮ್ಮ ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯನ್ನು ತಿಳಿಸುವಿರಾ?"
-                                    elif "hindi" in model_lang.lower():
-                                        reply_txt = f"{prop} के लिए {slot} की आपकी विजिट तय हो गई है! कन्फर्मेशन भेजने के लिए क्या मुझे आपका मोबाइल नंबर मिल सकता है?"
-                                    elif "tamil" in model_lang.lower():
-                                        reply_txt = f"{prop} பார்க்க {slot} பதிவு செய்யப்பட்டுள்ளது! உறுதிப்படுத்தல் அனுப்ப உங்கள் மொபைல் எண்ணைத் தெரிவிப்பீர்களா?"
-                                    else:
-                                        reply_txt = f"Your visit to {prop} on {slot} is scheduled! May I have your phone number to send the confirmation details?"
-                            else:
-                                anything_else_in_reply = any(
-                                    phrase in reply_txt.lower()
-                                    for phrase in [
-                                        "anything else", "help you with", "మరికేమైనా", "సహాయం చేయగలనా",
-                                        "ಇನ್ನೇನಾದರೂ", "ಸಹಾಯ ಮಾಡಬೇಕೇ", "और कुछ", "मदद कर सकती हूँ", "வேறேதும்"
-                                    ]
-                                )
-                                if not anything_else_in_reply:
-                                    if "telugu" in model_lang.lower():
-                                        reply_txt += " నేను మీకు ఇంకేమైనా సహాయం చేయగలనా?"
-                                    elif "kannada" in model_lang.lower():
-                                        reply_txt += " ನಾನು ನಿಮಗೆ ಬೇರೆ ಏನಾದರೂ ಸಹಾಯ ಮಾಡಬೇಕೇ?"
-                                    elif "hindi" in model_lang.lower():
-                                        reply_txt += " क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?"
-                                    elif "tamil" in model_lang.lower():
-                                        reply_txt += " நான் உங்களுக்கு வேறு ஏதேனும் உதவி செய்ய வேண்டுமா?"
-                                    else:
-                                        reply_txt += " Is there anything else I can help you with?"
-
-                        # Automatic Property Recommendation: If model produced a stalling phrase, immediately speak matching properties in the same turn
+                        # Automatic Property Recommendation: If model produced a stalling phrase or skipped verified DB matches
                         stalling_phrases = ["let me find", "let me check", "let me search", "finding the best", "searching our", "looking up", "checking our inventory", "one moment", "wait a moment"]
                         is_stalling = any(sp in reply_txt.lower() for sp in stalling_phrases)
                         if rag_properties and (is_stalling or (rag_properties[0].name.lower() not in reply_txt.lower() and merged_profile.get("conv_state") in ["CONFIG", "GREET", "LOCATION", "BUDGET"])):
-                            p1 = rag_properties[0]
-                            merged_profile["property_name"] = p1.name
+                            if len(rag_properties) == 1:
+                                merged_profile["property_name"] = rag_properties[0].name
                             merged_profile["conv_state"] = "RECOMMEND"
                             reply_txt = generate_recommendation_reply(rag_properties, is_exact, merged_profile, model_lang, smart_alt=smart_alt)
+                        elif rag_properties and merged_profile.get("conv_state") in ["GREET", "LOCATION", "CONFIG", "BUDGET"]:
+                            merged_profile["conv_state"] = "RECOMMEND"
 
                         merged_profile["language"] = model_lang
                         return {
@@ -1615,9 +1575,21 @@ class GeminiSalesService:
             for h in history
         ])
 
+        has_confirmed_booking = bool(
+            final_profile.get("appointment_id")
+            and final_profile.get("booking_ready")
+            and final_profile.get("final_booking_confirmed")
+        )
+        booking_fact = (
+            f"CONFIRMED APPOINTMENT: Property='{final_profile.get('property_name')}', Slot='{final_profile.get('visit_slot')}', ID='{final_profile.get('appointment_id')}'."
+            if has_confirmed_booking
+            else f"NO APPOINTMENT WAS BOOKED OR CONFIRMED. Do NOT claim a visit was scheduled, and do NOT invent any property name. Discussed properties: {final_profile.get('discussed_properties') or []}."
+        )
+
         summary_prompt = (
             f"Summarize this real estate sales call in 2 concise sentences, and determine the outcome "
-            f"('Visit Scheduled', 'Qualified Buyer', 'Follow-up Needed', or 'Information Provided').\n"
+            f"('Visit Scheduled' ONLY if an appointment was confirmed; otherwise 'Qualified Buyer', 'Follow-up Needed', or 'Information Provided').\n"
+            f"{booking_fact}\n"
             f"Profile: {json.dumps(final_profile)}\n"
             f"Conversation:\n{conversation_text}\n\n"
             f"Return JSON with keys: summary, outcome, sentiment, lead_score."
@@ -1637,26 +1609,29 @@ class GeminiSalesService:
                         if text.startswith("json"):
                             text = text[4:]
                     parsed = json.loads(text)
+                    outcome = parsed.get("outcome", "Information Provided")
+                    if not has_confirmed_booking and outcome == "Visit Scheduled":
+                        outcome = "Qualified Buyer" if final_profile.get("location") else "Information Provided"
                     return {
                         "summary": parsed.get("summary", "Customer inquired about Bangalore properties."),
-                        "outcome": parsed.get("outcome", "Information Provided"),
+                        "outcome": outcome,
                         "sentiment": parsed.get("sentiment", final_profile.get("sentiment", "Positive")),
                         "lead_score": parsed.get("lead_score", final_profile.get("lead_score", 75))
                     }
                 except Exception:
                     pass
 
-        visit_int = final_profile.get("visit_interest", "")
         loc = final_profile.get("location") or "Bangalore"
         bhk = final_profile.get("bhk") or ""
-        outcome = "Visit Scheduled" if (
-            visit_int in ["Interested", "Requested"] or final_profile.get("visit_slot")
-        ) else "Follow-up Needed"
-        summary = f"Customer explored {f'{bhk} BHK ' if bhk else ''}properties in {loc}. "
-        if outcome == "Visit Scheduled":
-            summary += f"Requested a site visit for {final_profile.get('visit_slot') or 'upcoming weekend'}."
+        discussed = final_profile.get("discussed_properties") or []
+        if has_confirmed_booking:
+            outcome = "Visit Scheduled"
+            pname = final_profile.get("property_name") or (discussed[0] if discussed else "selected property")
+            summary = f"Customer explored {f'{bhk} BHK ' if bhk else ''}properties in {loc} and confirmed a site visit to {pname} on {final_profile.get('visit_slot')}."
         else:
-            summary += "Shared verified DreamSpace project details."
+            outcome = "Qualified Buyer" if (final_profile.get("location") and (bhk or final_profile.get("budget"))) else "Information Provided"
+            disc_str = f" Discussed {', '.join(discussed[:2])}." if discussed else ""
+            summary = f"Customer explored {f'{bhk} BHK ' if bhk else ''}properties in {loc}.{disc_str} No site visit was finalized."
 
         return {
             "summary": summary,
@@ -1667,20 +1642,32 @@ class GeminiSalesService:
 
     def _merge_profile(self, old_profile: Dict[str, Any], new_data: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(old_profile or {})
-        fields = [
-            "customer_name", "customer_honorific", "customer_phone", "customer_email", "location", "budget", "budget_num", "bhk", "property_type", "availability_pref",
-            "timeline", "visit_interest", "visit_slot", "visit_date_iso", "property_name",
-            "conv_state", "booking_ready", "call_ended", "phone_confirmed", "email_confirmed",
-            "unconfirmed_phone", "unconfirmed_email", "email_spelling", "email_status",
-            "appointment_id", "reschedule_active", "reschedule_target_date", "reschedule_target_time",
-            "suggested_alternative_iso", "rescheduled_just_now",
+        # Security/validation guard: never let raw LLM JSON overwrite deterministic booking/confirmation fields
+        protected_fields = {
+            "booking_ready", "final_booking_confirmed", "visit_slot", "visit_date_iso",
+            "phone_confirmed", "email_confirmed", "appointment_id",
+            "reschedule_active", "reschedule_target_date", "reschedule_target_time", "suggested_alternative_iso",
             "booking_target_date", "booking_target_time", "booking_suggested_alt_iso",
             "recommended_property_ids", "discussed_properties",
+        }
+        fields = [
+            "customer_name", "customer_honorific", "customer_phone", "customer_email", "location", "budget", "budget_num", "bhk", "property_type", "availability_pref",
+            "timeline", "visit_interest", "property_name",
+            "conv_state", "call_ended",
+            "unconfirmed_phone", "unconfirmed_email", "email_spelling", "email_status",
             "sentiment", "lead_score", "intent", "language"
         ]
+        discussed = set(p.lower() for p in (old_profile.get("discussed_properties") or []))
         for f in fields:
+            if f in protected_fields:
+                continue
             val = new_data.get(f)
             if val is not None and val != "" and val != "null" and val != "Prospective Buyer" and val != "Valued Buyer":
+                if f == "conv_state" and val in ("BOOKED", "BOOKING_COMPLETED", "CONFIRM_FINAL_BOOKING", "COLLECT_PHONE", "CONFIRM_PHONE", "COLLECT_EMAIL", "CONFIRM_EMAIL"):
+                    continue
+                if f == "property_name":
+                    if not discussed or str(val).lower() not in discussed:
+                        continue
                 merged[f] = val
 
         # Ensure customer_name is never lost once known
@@ -1876,29 +1863,24 @@ class GeminiSalesService:
                     reply = f"Thank you! Let me confirm your email address spelling: {em_spell} ({em_val}). Is that correct?"
                 return {"reply": reply, "extracted_profile": updated, "detected_language": detected_lang}
 
-            # 4. Customer confirms email address
+            # 4. Customer confirms email address -> transition to CONFIRM_FINAL_BOOKING
             if (state == "CONFIRM_EMAIL" or (updated.get("unconfirmed_email") and not updated.get("email_confirmed"))) and is_affirmative and not is_negative:
                 updated["email_confirmed"] = True
                 updated["customer_email"] = updated.get("unconfirmed_email") or updated.get("customer_email")
-                updated["conv_state"] = "BOOKED"
-                updated["booking_ready"] = True
-
-                from app.config import settings
-                smtp_active = bool(settings.SMTP_USER and settings.SMTP_PASSWORD and settings.SMTP_USER != "your_email@gmail.com")
-
+                updated["conv_state"] = "CONFIRM_FINAL_BOOKING"
+                updated["booking_ready"] = False
+                phone_val = updated.get("customer_phone", "")
+                email_val = updated.get("customer_email", "")
                 if is_telugu:
-                    reply = f"చాలా ధన్యవాదాలు! {pname} కొరకు {slot}న మీ విజిట్ మరియు ఇమెయిల్ {updated['customer_email']} కన్ఫర్మ్ అయ్యాయి. నేను మీకు ఇంకేమైనా సహాయం చేయగలనా?"
+                    reply = f"మీ ఇమెయిల్ {email_val} నిర్ధారించబడింది. దయచేసి తుది బుకింగ్ వివరాలను నిర్ధారించండి: {pname}, {slot}, ఫోన్ {phone_val}. నేను అపాయింట్‌మెంట్ కన్ఫర్మ్ చేయమంటారా?"
                 elif is_kannada:
-                    reply = f"ತುಂಬಾ ಧನ್ಯವಾದಗಳು! {slot}ಗೆ {pname} ಭೇಟಿ ಮತ್ತು ಇಮೇಲ್ {updated['customer_email']} ಖಚಿತವಾಗಿದೆ. ನಾನು ನಿಮಗೆ ಬೇರೆ ಏನಾದರೂ ಸಹಾಯ ಮಾಡಬೇಕೇ?"
+                    reply = f"ನಿಮ್ಮ ಇಮೇಲ್ {email_val} ಖಚಿತವಾಗಿದೆ. ದಯವಿಟ್ಟು ಅಂತಿಮ ಬುಕಿಂಗ್ ವಿವರಗಳನ್ನು ಖಚಿತಪಡಿಸಿ: {pname}, {slot}, ಫೋನ್ {phone_val}. ನಾನು ಬುಕಿಂಗ್ ದೃಢೀಕರಿಸಲೇ?"
                 elif is_hindi:
-                    reply = f"बहुत धन्यवाद! {pname} के लिए {slot} की आपकी विजिट और ईमेल {updated['customer_email']} कन्फर्म हो गए हैं। क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?"
+                    reply = f"आपका ईमेल {email_val} कन्फर्म हो गया है। कृपया अंतिम बुकिंग कन्फर्म करें: {pname}, {slot}, फ़ोन {phone_val}। क्या मैं अपॉइंटमेंट बुक कर दूँ?"
                 elif is_tamil:
-                    reply = f"நன்றி! {pname} பார்வை {slot} உறுதிப்படுத்தப்பட்டு புரோஷர் {updated['customer_email']} க்கு அனுப்பப்படுகிறது. நான் உங்களுக்கு வேறு ஏதேனும் உதவி செய்ய வேண்டுமா?"
+                    reply = f"உங்கள் மின்னஞ்சல் {email_val} உறுதி செய்யப்பட்டது. இறுதி விவரங்களை உறுதிப்படுத்தவும்: {pname}, {slot}, தொலைபேசி {phone_val}. நான் பதிவு செய்யலாமா?"
                 else:
-                    if smtp_active:
-                        reply = f"Thank you! Your email {updated['customer_email']} is confirmed. Your visit to {pname} on {slot} has been officially booked, and your property brochure has been sent to your inbox. Is there anything else I can help you with?"
-                    else:
-                        reply = f"Thank you! Your email {updated['customer_email']} is confirmed. Your visit to {pname} on {slot} has been booked and registered, and our concierge will connect with you directly. Is there anything else I can help you with?"
+                    reply = f"Thank you! Your email {email_val} is confirmed. Please confirm your final booking details: {pname} on {slot}, phone {phone_val}, and email {email_val}. Shall I confirm this appointment?"
                 return {"reply": reply, "extracted_profile": updated, "detected_language": detected_lang}
 
             # 5. Customer attempted to provide email, but it was unclear

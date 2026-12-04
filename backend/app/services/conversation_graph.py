@@ -177,11 +177,13 @@ def extract_node(state: AgentState) -> Dict[str, Any]:
         prof["email_spelling"] = email_tuple[1]
 
     # Location
+    loc_matched = False
     for loc in ["whitefield", "electronic city", "sarjapur", "hebbal", "yelahanka"]:
         if loc in low:
             prof["location"] = loc.title()
+            loc_matched = True
             break
-    if any(w in low for w in ["anywhere", "any location", "no preference", "all locations", "all bangalore", "ఎక్కడైనా", "ಎಲ್ಲಿಯಾದರೂ", "कहीं भी"]):
+    if not loc_matched and any(w in low for w in ["anywhere", "any location", "no preference", "all locations", "all bangalore", "bangalore", "bengaluru", "ఎక్కడైనా", "ಎಲ್ಲಿಯಾದರೂ", "कहीं भी"]):
         prof["location"] = "all"
 
     # BHK
