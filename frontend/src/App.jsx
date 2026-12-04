@@ -102,7 +102,7 @@ export default function App() {
 
   // Public customer route: ONLY '/'
   if (!pathname.startsWith('/admin')) {
-    return <CustomerVoice />;
+    return <CustomerVoice darkMode={darkMode} setDarkMode={setDarkMode} />;
   }
 
   const adminTab = getAdminTabFromPath(pathname);
@@ -118,6 +118,7 @@ export default function App() {
   if (adminTab === 'login' || !adminUser) {
     return (
       <AdminLogin
+        darkMode={darkMode}
         onLoginSuccess={(data) => {
           setAdminUser({ username: data.username, role: data.role });
           navigate('/admin/dashboard');

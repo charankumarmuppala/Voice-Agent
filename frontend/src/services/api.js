@@ -1,4 +1,9 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+const RAW_API_URL = (
+  import.meta.env.VITE_API_BASE_URL ||
+  import.meta.env.VITE_API_URL ||
+  'http://localhost:8000/api'
+).replace(/\/+$/, '');
+const API_BASE_URL = RAW_API_URL.endsWith('/api') ? RAW_API_URL : `${RAW_API_URL}/api`;
 const ADMIN_TOKEN_KEY = 'estatevoice_admin_token';
 
 export function getAdminToken() {
@@ -119,21 +124,23 @@ export function formatINR(amount) {
 /**
  * Voice / Call Agent Endpoints
  */
-export async function startCall(payload = {}) {
+export async function startCall(payload = {}, signal = undefined) {
   const res = await fetch(`${API_BASE_URL}/calls/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal
   });
   if (!res.ok) throw new Error(`Failed to start call: ${res.statusText}`);
   return await res.json();
 }
 
-export async function sendCallMessage(sessionId, message) {
+export async function sendCallMessage(sessionId, message, signal = undefined) {
   const res = await fetch(`${API_BASE_URL}/calls/${sessionId}/message`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message })
+    body: JSON.stringify({ message }),
+    signal
   });
   if (!res.ok) throw new Error(`Failed to send message: ${res.statusText}`);
   return await res.json();

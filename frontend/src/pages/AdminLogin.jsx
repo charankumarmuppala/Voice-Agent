@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Lock, Building2, AlertCircle, ArrowRight } from 'lucide-react';
 import { adminLogin } from '../services/api';
 
-export default function AdminLogin({ onLoginSuccess }) {
+export default function AdminLogin({ onLoginSuccess, darkMode }) {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -23,25 +23,30 @@ export default function AdminLogin({ onLoginSuccess }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-white flex items-center justify-center p-6">
-      <div className="w-full max-w-md bg-[#0E1525] border border-white/10 rounded-2xl p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-8">
-          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
-            <Building2 className="w-6 h-6 text-white" />
+    <div className={`min-h-screen bg-neo-grid bg-[#FFFDF5] dark:bg-[#121212] text-[#111111] dark:text-[#F5F5F5] flex items-center justify-center p-6 ${darkMode ? 'dark' : ''}`}>
+      <div className="w-full max-w-md neo-card p-8">
+        <div className="flex items-center gap-3 mb-7">
+          <div className="w-11 h-11 rounded-md bg-[#FFDE59] flex items-center justify-center border-2 border-[#111111] dark:border-[#E5E5E5] shadow-[2px_2px_0px_#111111] dark:shadow-[2px_2px_0px_#E5E5E5]">
+            <Building2 className="w-6 h-6 text-[#111111]" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight">DreamSpace Properties</h1>
-            <p className="text-xs text-slate-400">Executive Admin Console</p>
+            <h1 className="font-heading text-lg font-black tracking-tight flex items-center gap-1.5">
+              DreamSpace Properties
+              <span className="neo-badge bg-[#B4A7FF] text-[#111111]">ADMIN</span>
+            </h1>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#111111]/70 dark:text-[#B3B3B3] font-bold">
+              Executive Console
+            </p>
           </div>
         </div>
 
-        <h2 className="text-xl font-semibold mb-2">Administrator Sign In</h2>
-        <p className="text-sm text-slate-400 mb-6">
+        <h2 className="font-heading text-xl font-extrabold mb-1.5">Administrator Sign In</h2>
+        <p className="text-xs text-[#111111]/70 dark:text-[#B3B3B3] mb-6">
           Sign in to access CRM leads, appointments, transcripts, analytics, and voice agent controls.
         </p>
 
         {error && (
-          <div className="mb-5 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
+          <div className="mb-5 px-4 py-3 rounded-md bg-[#FF8A80]/25 border-2 border-[#111111] dark:border-[#E5E5E5] text-xs font-mono font-bold flex items-center gap-2">
             <AlertCircle className="w-4 h-4 flex-shrink-0" />
             <span>{error}</span>
           </div>
@@ -49,19 +54,19 @@ export default function AdminLogin({ onLoginSuccess }) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Username</label>
+            <label className="block font-mono text-[11px] uppercase font-bold mb-1.5">Username</label>
             <input
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               required
               autoComplete="username"
-              className="w-full px-4 py-2.5 rounded-xl bg-[#070B14] border border-white/15 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors"
+              className="w-full px-4 py-2.5 neo-input text-sm"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label className="block font-mono text-[11px] uppercase font-bold mb-1.5">Password</label>
             <div className="relative">
               <input
                 type="password"
@@ -70,16 +75,16 @@ export default function AdminLogin({ onLoginSuccess }) {
                 required
                 autoComplete="current-password"
                 placeholder="Enter admin password"
-                className="w-full px-4 py-2.5 rounded-xl bg-[#070B14] border border-white/15 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors"
+                className="w-full px-4 py-2.5 neo-input text-sm"
               />
-              <Lock className="w-4 h-4 text-slate-500 absolute right-3.5 top-3" />
+              <Lock className="w-4 h-4 text-[#111111]/50 dark:text-[#A3A3A3] absolute right-3.5 top-3" />
             </div>
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full mt-2 py-3 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            className="w-full mt-2 py-3 px-4 neo-btn neo-btn-yellow text-xs uppercase tracking-wider gap-2 disabled:opacity-50"
           >
             <span>{loading ? 'Verifying...' : 'Sign In to Dashboard'}</span>
             <ArrowRight className="w-4 h-4" />

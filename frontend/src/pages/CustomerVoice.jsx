@@ -1,9 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mic, MicOff, Volume2, VolumeX, Phone, PhoneOff, AlertCircle } from 'lucide-react';
+import {
+  Building2,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Phone,
+  PhoneOff,
+  AlertCircle,
+  RefreshCw,
+  Sun,
+  Moon
+} from 'lucide-react';
 import {
   startCall,
   sendCallMessage,
-  sendCallAudio,
   synthesizeSpeech,
   synthesizeSpeechStream,
   endCall,
@@ -50,7 +61,7 @@ function getLangCode(lang) {
   return 'en-IN';
 }
 
-export default function CustomerVoice() {
+export default function CustomerVoice({ darkMode, setDarkMode }) {
   const [callActive, setCallActive] = useState(false);
   const [voiceState, setVoiceState] = useState('Ready'); // Ready | Connecting | Listening | Thinking | Speaking
   const [micMuted, setMicMuted] = useState(false);
@@ -74,6 +85,7 @@ export default function CustomerVoice() {
   const currentAudioRef = useRef(null);
   const speakRequestIdRef = useRef(0);
   const ttsAbortRef = useRef(null);
+  const speakSafetyTimerRef = useRef(null);
 
   const canvasRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -81,10 +93,15 @@ export default function CustomerVoice() {
   const mediaStreamRef = useRef(null);
   const animFrameRef = useRef(null);
   const voiceStateRef = useRef('Ready');
+  const darkModeRef = useRef(darkMode);
 
   useEffect(() => {
     voiceStateRef.current = voiceState;
   }, [voiceState]);
+
+  useEffect(() => {
+    darkModeRef.current = darkMode;
+  }, [darkMode]);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
@@ -107,6 +124,7 @@ export default function CustomerVoice() {
     startWaveformLoop();
     return () => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      stopSpeaking();
       cleanupMediaAndRecognition();
     };
   }, []);
@@ -118,8 +136,16 @@ export default function CustomerVoice() {
     }
   }
 
+  function clearSpeakSafetyTimer() {
+    if (speakSafetyTimerRef.current) {
+      clearTimeout(speakSafetyTimerRef.current);
+      speakSafetyTimerRef.current = null;
+    }
+  }
+
   function cleanupMediaAndRecognition() {
     clearSilenceTimer();
+    clearSpeakSafetyTimer();
     if (recognitionRef.current) {
       try { recognitionRef.current.stop(); } catch {}
       recognitionRef.current = null;
@@ -144,11 +170,12 @@ export default function CustomerVoice() {
         const h = canvas.height;
         ctx.clearRect(0, 0, w, h);
 
-        const bars = 36;
-        const barWidth = 4;
+        const bars = 28;
+        const barWidth = 6;
         const gap = (w - bars * barWidth) / (bars - 1);
         const state = voiceStateRef.current;
         const now = performance.now() * 0.004;
+        const isDark = darkModeRef.current;
 
         let freqData = null;
         if (state === 'Listening' && analyserRef.current && !micMutedRef.current) {
@@ -156,30 +183,39 @@ export default function CustomerVoice() {
           analyserRef.current.getByteFrequencyData(freqData);
         }
 
+        const barColor =
+          state === 'Speaking'
+            ? '#B4A7FF'
+            : state === 'Listening'
+            ? '#B8F4B8'
+            : state === 'Thinking' || state === 'Connecting'
+            ? '#FFDE59'
+            : isDark
+            ? '#E5E5E5'
+            : '#111111';
+
         for (let i = 0; i < bars; i++) {
-          let amp = 0.08;
+          let amp = 0.1;
           if (state === 'Listening' && freqData) {
             const idx = Math.min(freqData.length - 1, Math.floor((i / bars) * (freqData.length * 0.6)));
-            amp = Math.max(0.1, freqData[idx] / 255);
+            amp = Math.max(0.12, freqData[idx] / 255);
           } else if (state === 'Speaking' && !speakerMutedRef.current) {
-            amp = 0.25 + 0.55 * Math.abs(Math.sin(now * 2.2 + i * 0.45) * Math.cos(now * 1.1 - i * 0.2));
+            amp = 0.28 + 0.58 * Math.abs(Math.sin(now * 2.3 + i * 0.48) * Math.cos(now * 1.15 - i * 0.2));
           } else if (state === 'Thinking' || state === 'Connecting') {
-            amp = 0.14 + 0.16 * Math.sin(now * 1.8 + i * 0.35);
+            amp = 0.18 + 0.2 * Math.sin(now * 2.0 + i * 0.4);
           } else {
-            amp = 0.06 + 0.03 * Math.sin(now + i * 0.3);
+            amp = 0.08 + 0.04 * Math.sin(now + i * 0.35);
           }
 
-          const barH = Math.max(4, amp * (h * 0.85));
+          const barH = Math.max(6, amp * (h * 0.85));
           const x = i * (barWidth + gap);
           const y = (h - barH) / 2;
 
-          const grad = ctx.createLinearGradient(0, y, 0, y + barH);
-          grad.addColorStop(0, '#60A5FA');
-          grad.addColorStop(1, '#A78BFA');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.roundRect(x, y, barWidth, barH, 3);
-          ctx.fill();
+          ctx.fillStyle = barColor;
+          ctx.strokeStyle = isDark ? '#E5E5E5' : '#111111';
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(x, y, barWidth, barH);
+          ctx.strokeRect(x, y, barWidth, barH);
         }
       }
       animFrameRef.current = requestAnimationFrame(draw);
@@ -189,6 +225,7 @@ export default function CustomerVoice() {
 
   function stopSpeaking() {
     speakRequestIdRef.current += 1;
+    clearSpeakSafetyTimer();
     if (ttsAbortRef.current) {
       try { ttsAbortRef.current.abort(); } catch {}
       ttsAbortRef.current = null;
@@ -211,6 +248,7 @@ export default function CustomerVoice() {
     }
 
     clearSilenceTimer();
+    clearSpeakSafetyTimer();
     if (ttsAbortRef.current) {
       try { ttsAbortRef.current.abort(); } catch {}
     }
@@ -235,8 +273,11 @@ export default function CustomerVoice() {
     }
     currentAudioRef.current.muted = speakerMutedRef.current;
 
+    let finished = false;
     const cleanupAndResume = () => {
-      if (speakRequestIdRef.current !== reqId) return;
+      if (finished || speakRequestIdRef.current !== reqId) return;
+      finished = true;
+      clearSpeakSafetyTimer();
       isSpeakingRef.current = false;
       if (onEndCallback) {
         onEndCallback();
@@ -256,8 +297,17 @@ export default function CustomerVoice() {
       }
     };
 
+    // Guarantee UI never freezes in Speaking state even if browser blocks autoplay or stream stalls
+    speakSafetyTimerRef.current = setTimeout(() => {
+      cleanupAndResume();
+    }, 22000);
+
     try {
-      const canStreamMSE = typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/mpeg');
+      const canStreamMSE =
+        typeof window !== 'undefined' &&
+        'MediaSource' in window &&
+        MediaSource.isTypeSupported('audio/mpeg');
+
       if (canStreamMSE) {
         const res = await synthesizeSpeechStream(cleaned, languageRef.current, abortCtrl.signal);
         if (speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
@@ -273,19 +323,20 @@ export default function CustomerVoice() {
           audio.onended = () => { URL.revokeObjectURL(audioUrl); cleanupAndResume(); };
           audio.onerror = () => { URL.revokeObjectURL(audioUrl); cleanupAndResume(); };
 
-          await new Promise((resolve) => {
+          const streamResult = await new Promise((resolve) => {
             mediaSource.addEventListener('sourceopen', async () => {
               let sb;
               try {
                 sb = mediaSource.addSourceBuffer('audio/mpeg');
               } catch {
-                resolve();
+                resolve({ ok: false, bytes: 0 });
                 return;
               }
               const reader = res.body.getReader();
               const queue = [];
               let doneReading = false;
               let started = false;
+              let totalBytes = 0;
 
               const pump = () => {
                 if (speakRequestIdRef.current !== reqId || sb.updating) return;
@@ -293,7 +344,7 @@ export default function CustomerVoice() {
                   try { sb.appendBuffer(queue.shift()); } catch {}
                 } else if (doneReading && mediaSource.readyState === 'open') {
                   try { mediaSource.endOfStream(); } catch {}
-                  resolve();
+                  resolve({ ok: totalBytes > 0 && started, bytes: totalBytes });
                 }
               };
               sb.addEventListener('updateend', pump);
@@ -303,6 +354,7 @@ export default function CustomerVoice() {
                   const { done, value } = await reader.read();
                   if (speakRequestIdRef.current !== reqId) {
                     reader.cancel().catch(() => {});
+                    resolve({ ok: false, bytes: totalBytes });
                     break;
                   }
                   if (done) {
@@ -311,25 +363,48 @@ export default function CustomerVoice() {
                     break;
                   }
                   if (value && value.byteLength > 0) {
+                    totalBytes += value.byteLength;
                     queue.push(value);
                     pump();
                     if (!started) {
                       started = true;
-                      audio.play().catch(() => {});
+                      try {
+                        await audio.play();
+                      } catch {
+                        started = false;
+                      }
                     }
                   }
                 }
               } catch {
-                resolve();
+                resolve({ ok: false, bytes: totalBytes });
               }
             }, { once: true });
           });
+
+          if (streamResult.ok) return;
+          URL.revokeObjectURL(audioUrl);
+          if (streamResult.bytes === 0) {
+            // Try non-streaming fallback if stream yielded 0 bytes
+            const blob = await synthesizeSpeech(cleaned, languageRef.current, abortCtrl.signal);
+            if (!blob || blob.size === 0 || speakRequestIdRef.current !== reqId) {
+              cleanupAndResume();
+              return;
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            audio.src = blobUrl;
+            audio.onended = () => { URL.revokeObjectURL(blobUrl); cleanupAndResume(); };
+            audio.onerror = () => { URL.revokeObjectURL(blobUrl); cleanupAndResume(); };
+            await audio.play();
+            return;
+          }
+          cleanupAndResume();
           return;
         }
       }
 
       const blob = await synthesizeSpeech(cleaned, languageRef.current, abortCtrl.signal);
-      if (speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
+      if (!blob || blob.size === 0 || speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
         cleanupAndResume();
         return;
       }
@@ -339,7 +414,10 @@ export default function CustomerVoice() {
       audio.onended = () => { URL.revokeObjectURL(audioUrl); cleanupAndResume(); };
       audio.onerror = () => { URL.revokeObjectURL(audioUrl); cleanupAndResume(); };
       await audio.play();
-    } catch {
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('Voice TTS fallback/error:', err);
+      }
       cleanupAndResume();
     }
   }
@@ -347,7 +425,7 @@ export default function CustomerVoice() {
   function startListening() {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setErrorMsg('Voice recognition requires Chrome or Edge.');
+      setErrorMsg('Browser speech recognition requires Chrome or Edge.');
       return;
     }
     if (micMutedRef.current || !callActiveRef.current || isSpeakingRef.current) return;
@@ -362,7 +440,9 @@ export default function CustomerVoice() {
       recognition.interimResults = true;
 
       recognition.onstart = () => {
-        if (!isSpeakingRef.current) setVoiceState('Listening');
+        if (!isSpeakingRef.current && callActiveRef.current) {
+          setVoiceState('Listening');
+        }
         isSubmittingRef.current = false;
       };
 
@@ -389,7 +469,9 @@ export default function CustomerVoice() {
 
       recognition.onerror = (ev) => {
         if (ev.error === 'not-allowed') {
-          setErrorMsg('Microphone permission denied. Please allow microphone access to speak.');
+          setErrorMsg('Microphone permission denied. Please allow microphone access.');
+        } else if (ev.error === 'audio-capture') {
+          setErrorMsg('No active microphone detected.');
         }
       };
 
@@ -406,7 +488,7 @@ export default function CustomerVoice() {
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
-      setErrorMsg('Unable to start microphone.');
+      setErrorMsg('Unable to initialize microphone recognition.');
     }
   }
 
@@ -427,11 +509,15 @@ export default function CustomerVoice() {
 
   async function handleUserTurn(text) {
     stopSpeaking();
+    setErrorMsg('');
     setVoiceState('Thinking');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const sid = sessionIdRef.current;
-      if (!sid) return;
-      const res = await sendCallMessage(sid, text);
+      if (!sid) throw new Error('No active session');
+      const res = await sendCallMessage(sid, text, controller.signal);
+      clearTimeout(timeout);
       if (res.detected_language && res.detected_language !== languageRef.current) {
         languageRef.current = res.detected_language;
       }
@@ -443,10 +529,13 @@ export default function CustomerVoice() {
         speakResponse(res.reply);
       }
     } catch {
-      setErrorMsg('Connection delay. Please try speaking again.');
+      clearTimeout(timeout);
+      setErrorMsg('Connection delay. Please speak again or retry.');
       if (callActiveRef.current && !micMutedRef.current) {
         setVoiceState('Listening');
         startListening();
+      } else {
+        setVoiceState('Ready');
       }
     } finally {
       isSubmittingRef.current = false;
@@ -461,7 +550,7 @@ export default function CustomerVoice() {
     if (!currentAudioRef.current) currentAudioRef.current = new Audio();
     try {
       currentAudioRef.current.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      currentAudioRef.current.play().catch(() => {});
+      await currentAudioRef.current.play().catch(() => {});
     } catch {}
 
     try {
@@ -470,6 +559,9 @@ export default function CustomerVoice() {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
         const actx = new AudioCtx();
+        if (actx.state === 'suspended') {
+          await actx.resume().catch(() => {});
+        }
         const src = actx.createMediaStreamSource(stream);
         const analyser = actx.createAnalyser();
         analyser.fftSize = 128;
@@ -478,20 +570,24 @@ export default function CustomerVoice() {
         analyserRef.current = analyser;
       }
     } catch {
-      setErrorMsg('Microphone access is required for voice conversation.');
+      setErrorMsg('Microphone permission is required to start the voice conversation.');
       setVoiceState('Ready');
       return;
     }
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const res = await startCall({ language: 'English' });
+      const res = await startCall({ language: 'English' }, controller.signal);
+      clearTimeout(timeout);
       sessionIdRef.current = res.session_id;
       callActiveRef.current = true;
       setCallActive(true);
       speakResponse(res.greeting);
     } catch {
+      clearTimeout(timeout);
       cleanupMediaAndRecognition();
-      setErrorMsg('Unable to connect to DreamSpace voice service.');
+      setErrorMsg('Unable to connect to DreamSpace voice backend.');
       setVoiceState('Ready');
     }
   }
@@ -514,32 +610,57 @@ export default function CustomerVoice() {
     }
   }
 
-  const orbScale =
+  const orbBg =
     voiceState === 'Speaking'
-      ? 'scale-110 shadow-[0_0_95px_rgba(99,102,241,0.65)]'
+      ? 'bg-[#B4A7FF] scale-105'
       : voiceState === 'Listening'
-      ? 'scale-105 shadow-[0_0_75px_rgba(59,130,246,0.5)]'
+      ? 'bg-[#B8F4B8] scale-105'
       : voiceState === 'Thinking' || voiceState === 'Connecting'
-      ? 'scale-95 animate-pulse shadow-[0_0_60px_rgba(139,92,246,0.45)]'
-      : 'scale-100 shadow-[0_0_45px_rgba(59,130,246,0.28)]';
+      ? 'bg-[#FFDE59] animate-pulse'
+      : 'bg-[#FFFFFF] dark:bg-[#1E1E1E]';
+
+  const statusBadgeBg =
+    voiceState === 'Speaking'
+      ? 'bg-[#B4A7FF] text-[#111111]'
+      : voiceState === 'Listening'
+      ? 'bg-[#B8F4B8] text-[#111111]'
+      : voiceState === 'Thinking' || voiceState === 'Connecting'
+      ? 'bg-[#FFDE59] text-[#111111]'
+      : 'bg-white dark:bg-[#1E1E1E] text-[#111111] dark:text-[#F5F5F5]';
 
   return (
-    <div className="min-h-screen w-full bg-[#05070D] text-white flex flex-col items-center justify-between px-6 py-8 select-none overflow-hidden relative">
-      {/* Subtle Ambient Background Glow */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.12)_0%,rgba(139,92,246,0.06)_35%,transparent_70%)]" />
-
-      {/* Minimal Branding Header */}
-      <header className="relative z-10 text-center pt-2">
-        <div className="text-xs font-medium tracking-[0.25em] uppercase text-blue-300/80">
-          DreamSpace Properties
+    <div className={`min-h-screen w-full bg-neo-grid bg-[#FFFDF5] dark:bg-[#121212] text-[#111111] dark:text-[#F5F5F5] font-sans flex flex-col justify-between px-6 py-6 select-none ${darkMode ? 'dark' : ''}`}>
+      {/* Minimal Branding + Theme Toggle */}
+      <header className="w-full max-w-4xl mx-auto flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-md bg-[#FFDE59] flex items-center justify-center border-2 border-[#111111] dark:border-[#E5E5E5] shadow-[2px_2px_0px_#111111] dark:shadow-[2px_2px_0px_#E5E5E5]">
+            <Building2 className="w-5 h-5 text-[#111111]" />
+          </div>
+          <div>
+            <div className="font-heading font-black text-base sm:text-lg tracking-tight flex items-center gap-1.5">
+              DreamSpace Properties
+              <span className="neo-badge bg-[#B4A7FF] text-[#111111]">AI</span>
+            </div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[#111111]/70 dark:text-[#B3B3B3] font-bold">
+              EstateVoice Assistant
+            </div>
+          </div>
         </div>
-        <h1 className="text-lg sm:text-xl font-light tracking-wide text-white/95 mt-1">
-          EstateVoice AI
-        </h1>
+
+        {setDarkMode && (
+          <button
+            onClick={() => setDarkMode(!darkMode)}
+            className="neo-btn bg-white dark:bg-[#1E1E1E] text-[#111111] dark:text-[#F5F5F5] p-2.5"
+            aria-label="Toggle theme"
+            title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          >
+            {darkMode ? <Sun className="w-4 h-4 text-[#FFDE59]" /> : <Moon className="w-4 h-4" />}
+          </button>
+        )}
       </header>
 
       {/* Center Animated Voice Orb + Real-Time Waveform */}
-      <main className="relative z-10 flex flex-col items-center justify-center flex-1 w-full max-w-md">
+      <main className="flex-1 flex flex-col items-center justify-center w-full max-w-md mx-auto py-8">
         <div
           onClick={() => {
             if (callActive && voiceState === 'Speaking') {
@@ -551,47 +672,50 @@ export default function CustomerVoice() {
             }
           }}
           title={voiceState === 'Speaking' ? 'Tap to interrupt' : undefined}
-          className={`relative w-48 h-48 sm:w-64 sm:h-64 rounded-full transition-all duration-500 ease-out flex items-center justify-center ${
+          className={`w-44 h-44 sm:w-56 sm:h-56 rounded-full border-2 border-[#111111] dark:border-[#E5E5E5] shadow-[6px_6px_0px_#111111] dark:shadow-[6px_6px_0px_#E5E5E5] transition-all duration-300 flex items-center justify-center ${
             voiceState === 'Speaking' ? 'cursor-pointer' : ''
-          } ${orbScale}`}
-          style={{
-            background:
-              'radial-gradient(circle at 35% 30%, #93C5FD 0%, #3B82F6 32%, #6366F1 62%, #4C1D95 100%)',
-          }}
+          } ${orbBg}`}
         >
-          <div className="absolute inset-2 rounded-full bg-gradient-to-tr from-blue-400/20 via-transparent to-purple-300/30 blur-md animate-spin" style={{ animationDuration: '12s' }} />
-          <div className="absolute inset-0 rounded-full ring-1 ring-white/20" />
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white/80 dark:bg-[#121212]/80 border-2 border-[#111111] dark:border-[#E5E5E5] flex items-center justify-center">
+            <Mic className="w-8 h-8 sm:w-10 sm:h-10 text-[#111111] dark:text-[#F5F5F5]" />
+          </div>
         </div>
 
-        {/* Status Indicator */}
-        <div className="mt-8 text-sm font-medium tracking-widest uppercase text-slate-300/90">
+        <div className={`mt-7 neo-badge text-xs px-4 py-1.5 ${statusBadgeBg}`}>
           {voiceState}
         </div>
 
-        {/* Real-Time Audio Waveform */}
         <canvas
           ref={canvasRef}
           width={280}
           height={44}
-          className="mt-4 w-70 h-11 opacity-90"
+          className="mt-5 w-[280px] h-11"
         />
 
-        {/* Minimal Error Message */}
         {errorMsg && (
-          <div className="mt-5 px-4 py-2.5 rounded-full bg-red-500/10 border border-red-400/25 text-red-200 text-xs flex items-center gap-2 max-w-sm text-center">
-            <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-300" />
-            <span>{errorMsg}</span>
+          <div className="mt-5 neo-card bg-[#FF8A80]/25 dark:bg-[#FF8A80]/15 px-4 py-2.5 flex items-center gap-3 text-xs font-mono font-bold max-w-sm">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 text-[#111111] dark:text-[#FF8A80]" />
+            <span className="flex-1">{errorMsg}</span>
+            {!callActive && (
+              <button
+                onClick={handleStartCall}
+                className="neo-btn neo-btn-yellow px-2.5 py-1 text-[10px] uppercase flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
+            )}
           </div>
         )}
       </main>
 
       {/* Voice Controls */}
-      <footer className="relative z-10 pb-4 flex items-center justify-center gap-5">
+      <footer className="pb-4 flex items-center justify-center gap-4">
         {!callActive ? (
           <button
             onClick={handleStartCall}
             disabled={voiceState === 'Connecting'}
-            className="px-8 py-4 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-400 hover:to-purple-500 text-white font-medium text-sm tracking-wide shadow-[0_0_35px_rgba(59,130,246,0.4)] transition-all duration-300 flex items-center gap-3 disabled:opacity-60"
+            className="neo-btn neo-btn-yellow px-7 py-3.5 text-sm uppercase tracking-wide flex items-center gap-2.5 disabled:opacity-60"
           >
             <Phone className="w-4 h-4" />
             <span>{voiceState === 'Connecting' ? 'Connecting...' : 'Start Conversation'}</span>
@@ -602,10 +726,8 @@ export default function CustomerVoice() {
               onClick={() => setMicMuted((m) => !m)}
               aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
               title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
-                micMuted
-                  ? 'bg-red-500/20 border-red-400/40 text-red-200'
-                  : 'bg-white/10 hover:bg-white/15 border-white/15 text-white'
+              className={`neo-btn p-4 ${
+                micMuted ? 'bg-[#FF8A80] text-[#111111]' : 'neo-btn-white'
               }`}
             >
               {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -615,10 +737,8 @@ export default function CustomerVoice() {
               onClick={() => setSpeakerMuted((s) => !s)}
               aria-label={speakerMuted ? 'Unmute speaker' : 'Mute speaker'}
               title={speakerMuted ? 'Unmute speaker' : 'Mute speaker'}
-              className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
-                speakerMuted
-                  ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                  : 'bg-white/10 hover:bg-white/15 border-white/15 text-white'
+              className={`neo-btn p-4 ${
+                speakerMuted ? 'bg-[#FFDE59] text-[#111111]' : 'neo-btn-white'
               }`}
             >
               {speakerMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
@@ -628,9 +748,10 @@ export default function CustomerVoice() {
               onClick={handleEndCall}
               aria-label="End call"
               title="End call"
-              className="w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-[0_0_25px_rgba(220,38,38,0.45)] transition-all"
+              className="neo-btn bg-[#FF8A80] hover:bg-[#ff7066] text-[#111111] px-6 py-4 text-xs uppercase tracking-wider flex items-center gap-2"
             >
-              <PhoneOff className="w-5 h-5" />
+              <PhoneOff className="w-4 h-4" />
+              <span>End Call</span>
             </button>
           </>
         )}
