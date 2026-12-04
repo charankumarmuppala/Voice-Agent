@@ -24,16 +24,17 @@ import {
   sendCallMessage,
   sendCallAudio,
   synthesizeSpeech,
+  synthesizeSpeechStream,
   endCall,
   fetchProperties,
   formatINR
 } from '../services/api';
 
 // Adaptive silence detection thresholds
-// Complete sentence: ~1 second (1000 - 1200ms)
-// Incomplete sentence: up to 5-6 seconds (5200ms)
-const COMPLETE_SILENCE_TIMEOUT_MS = 1100;
-const INCOMPLETE_SILENCE_TIMEOUT_MS = 5200;
+// Complete sentence: 650ms (within 500-800ms target for human-like responsiveness)
+// Incomplete sentence / hesitation: up to 3.2s
+const COMPLETE_SILENCE_TIMEOUT_MS = 650;
+const INCOMPLETE_SILENCE_TIMEOUT_MS = 3200;
 
 // Trailing connector words indicating an incomplete sentence across supported languages
 const INCOMPLETE_TRAILING_WORDS = new Set([
@@ -197,6 +198,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
   const mediaStreamRef = useRef(null);
   const currentAudioRef = useRef(null);
   const speakRequestIdRef = useRef(0);
+  const ttsAbortRef = useRef(null);
   const lastSubmittedRef = useRef({ text: '', time: 0 });
   const endingCallRef = useRef(false);
   const callEndedNotifiedRef = useRef(false);
@@ -367,6 +369,12 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
 
   function stopSpeaking() {
     speakRequestIdRef.current += 1;
+    if (ttsAbortRef.current) {
+      try {
+        ttsAbortRef.current.abort();
+      } catch (e) {}
+      ttsAbortRef.current = null;
+    }
     if (currentAudioRef.current) {
       try {
         currentAudioRef.current.pause();
@@ -378,7 +386,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     setIsSpeaking(false);
   }
 
-  // Text-to-Speech exclusively using ElevenLabs Neural Voice with persistent Audio player
+  // Text-to-Speech using ElevenLabs Streaming Audio (MediaSource progressive playback with Blob fallback)
   async function speakResponse(text, onEndCallback) {
     const cleanedText = cleanSpeechText(text);
     if (!cleanedText) {
@@ -387,6 +395,11 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     }
 
     clearSilenceTimers();
+    if (ttsAbortRef.current) {
+      try { ttsAbortRef.current.abort(); } catch (e) {}
+    }
+    const abortCtrl = new AbortController();
+    ttsAbortRef.current = abortCtrl;
     const reqId = ++speakRequestIdRef.current;
 
     // STRICT FEEDBACK PREVENTION: Immediately lock speaking ref and stop microphone before audio starts
@@ -418,18 +431,106 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
         onEndCallback();
         return;
       }
-      // Resume listening after 400ms echo suppression buffer so room reverb dies out
+      // Resume listening after 180ms echo suppression buffer
       if (callActiveRef.current && !isMutedRef.current) {
         setTimeout(() => {
           if (callActiveRef.current && !isMutedRef.current && !isSpeakingRef.current) {
             startListening();
           }
-        }, 400);
+        }, 180);
       }
     };
 
     try {
-      const audioBlob = await synthesizeSpeech(cleanedText, languageRef.current);
+      const canStreamMSE = typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/mpeg');
+      if (canStreamMSE) {
+        const res = await synthesizeSpeechStream(cleanedText, languageRef.current, abortCtrl.signal);
+        if (speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
+          cleanupAndResume();
+          return;
+        }
+        if (res.body && typeof res.body.getReader === 'function') {
+          const mediaSource = new MediaSource();
+          const audioUrl = URL.createObjectURL(mediaSource);
+          const audio = currentAudioRef.current;
+          audio.src = audioUrl;
+
+          audio.onended = () => {
+            URL.revokeObjectURL(audioUrl);
+            cleanupAndResume();
+          };
+          audio.onerror = (e) => {
+            console.warn('ElevenLabs streaming playback error:', e);
+            URL.revokeObjectURL(audioUrl);
+            cleanupAndResume();
+          };
+
+          await new Promise((resolve) => {
+            mediaSource.addEventListener('sourceopen', async () => {
+              let sourceBuffer;
+              try {
+                sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
+              } catch (sbErr) {
+                resolve();
+                return;
+              }
+              const reader = res.body.getReader();
+              const queue = [];
+              let streamDone = false;
+              let playStarted = false;
+
+              const appendNext = () => {
+                if (speakRequestIdRef.current !== reqId) return;
+                if (sourceBuffer.updating) return;
+                if (queue.length > 0) {
+                  try {
+                    sourceBuffer.appendBuffer(queue.shift());
+                  } catch (e) {}
+                } else if (streamDone && mediaSource.readyState === 'open') {
+                  try {
+                    mediaSource.endOfStream();
+                  } catch (e) {}
+                  resolve();
+                }
+              };
+
+              sourceBuffer.addEventListener('updateend', appendNext);
+
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (speakRequestIdRef.current !== reqId) {
+                    reader.cancel().catch(() => {});
+                    break;
+                  }
+                  if (done) {
+                    streamDone = true;
+                    appendNext();
+                    break;
+                  }
+                  if (value && value.byteLength > 0) {
+                    queue.push(value);
+                    appendNext();
+                    if (!playStarted) {
+                      playStarted = true;
+                      audio.play().catch(() => {});
+                    }
+                  }
+                }
+              } catch (readErr) {
+                if (readErr.name !== 'AbortError') {
+                  console.warn('Stream read error:', readErr);
+                }
+                resolve();
+              }
+            }, { once: true });
+          });
+          return;
+        }
+      }
+
+      // Blob fallback (e.g. Safari or browsers without MSE audio/mpeg)
+      const audioBlob = await synthesizeSpeech(cleanedText, languageRef.current, abortCtrl.signal);
       if (speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
         cleanupAndResume();
         return;
@@ -450,7 +551,9 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
 
       await audio.play();
     } catch (err) {
-      console.warn('ElevenLabs TTS error:', err);
+      if (err?.name !== 'AbortError') {
+        console.warn('ElevenLabs TTS error:', err);
+      }
       cleanupAndResume();
     }
   }
@@ -548,8 +651,8 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
           setSilenceCountdown(totalSeconds);
           setSentenceStatus(
             complete
-              ? 'Complete sentence • Sending in ~1s'
-              : 'Incomplete sentence • Waiting up to 5s'
+              ? 'Complete sentence • Sending...'
+              : 'Listening • Waiting for pause'
           );
 
           let remaining = totalSeconds;
@@ -581,7 +684,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
             if (callActiveRef.current && !isMutedRef.current && !isSpeakingRef.current) {
               startListening();
             }
-          }, 200);
+          }, 80);
         }
       };
 

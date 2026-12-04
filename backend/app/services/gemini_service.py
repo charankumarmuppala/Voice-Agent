@@ -10,10 +10,6 @@ logger = logging.getLogger(__name__)
 
 CANDIDATE_MODELS = [
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
 ]
 
 PROPERTY_INVENTORY_CONTEXT = """
@@ -906,7 +902,7 @@ class GeminiSalesService:
             self._client = genai.Client(
                 api_key=settings.GEMINI_API_KEY,
                 http_options=types.HttpOptions(
-                    timeout=15000,
+                    timeout=7000,
                     retry_options=types.HttpRetryOptions(attempts=1)
                 )
             )
@@ -1441,6 +1437,46 @@ class GeminiSalesService:
                 if len(rag_properties) == 1 and not extracted_facts.get("property_name"):
                     extracted_facts["property_name"] = rag_properties[0].name
 
+        # 2b. Ultra-fast deterministic paths (<10ms) for closing, requirement collection, and initial property recommendation
+        if is_closing_message(current_message) and "?" not in current_message:
+            extracted_facts["call_ended"] = True
+            extracted_facts["conv_state"] = "CLOSING"
+            return {
+                "reply": self._get_closing_reply(active_lang),
+                "extracted_profile": extracted_facts,
+                "detected_language": active_lang,
+                "recommended_properties": rag_properties,
+                "next_action": "CLOSING",
+            }
+
+        missing_code, missing_reply = determine_missing_field_and_action(extracted_facts, active_lang)
+        if missing_code != "ALL_COLLECTED" and "?" not in current_message:
+            state_map = {
+                "MISSING_NAME": "GREET",
+                "MISSING_LOCATION": "LOCATION",
+                "MISSING_BHK_AND_BUDGET": "CONFIG",
+                "MISSING_BHK": "CONFIG",
+                "MISSING_BUDGET": "BUDGET",
+            }
+            extracted_facts["conv_state"] = state_map.get(missing_code, "GREET")
+            return {
+                "reply": missing_reply,
+                "extracted_profile": extracted_facts,
+                "detected_language": active_lang,
+                "recommended_properties": rag_properties,
+                "next_action": missing_code,
+            }
+
+        if rag_properties and extracted_facts.get("conv_state") in ["GREET", "LOCATION", "CONFIG", "BUDGET"] and "?" not in current_message:
+            extracted_facts["conv_state"] = "RECOMMEND"
+            return {
+                "reply": generate_recommendation_reply(rag_properties, is_exact, extracted_facts, active_lang, smart_alt=smart_alt),
+                "extracted_profile": extracted_facts,
+                "detected_language": active_lang,
+                "recommended_properties": rag_properties,
+                "next_action": "RECOMMEND_PROPERTIES",
+            }
+
         rag_context = ""
         if rag_properties:
             items = []
@@ -1449,12 +1485,17 @@ class GeminiSalesService:
             rag_context = "\nACTUAL MATCHING PROPERTIES FROM SQLITE DATABASE:\n" + "\n".join(items) + f"\nExact match: {is_exact}\n"
 
         formatted_history = []
-        for h in history[-12:]:
+        for h in history[-6:]:
             role = "Customer" if h.get("role") in ["user", "customer"] else "DreamSpace AI"
             formatted_history.append(f"{role}: {h.get('content', '')}")
 
         history_str = "\n".join(formatted_history) if formatted_history else "No previous messages."
-        profile_str = json.dumps(extracted_facts or {}, ensure_ascii=False)
+        compact_profile = {
+            k: extracted_facts.get(k)
+            for k in ["customer_name", "customer_honorific", "location", "bhk", "budget", "property_type", "conv_state", "property_name", "discussed_properties", "visit_slot"]
+            if extracted_facts.get(k) is not None
+        }
+        profile_str = json.dumps(compact_profile, ensure_ascii=False)
 
         prompt = (
             f"Active Language: {active_lang}\n"
@@ -1482,7 +1523,8 @@ class GeminiSalesService:
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
                             system_instruction=SYSTEM_INSTRUCTION,
-                            temperature=0.3
+                            temperature=0.3,
+                            max_output_tokens=180,
                         )
                     )
                     text = response.text.strip()

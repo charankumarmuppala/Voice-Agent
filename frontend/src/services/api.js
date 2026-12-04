@@ -97,14 +97,26 @@ export async function sendCallAudio(sessionId, audioBlob) {
   return await res.json();
 }
 
-export async function synthesizeSpeech(text, language = 'English') {
+export async function synthesizeSpeech(text, language = 'English', signal = undefined) {
   const res = await fetch(`${API_BASE_URL}/calls/tts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, language })
+    body: JSON.stringify({ text, language }),
+    signal
   });
   if (!res.ok) throw new Error(`TTS error: ${res.status}`);
   return await res.blob();
+}
+
+export async function synthesizeSpeechStream(text, language = 'English', signal = undefined) {
+  const res = await fetch(`${API_BASE_URL}/calls/tts/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language }),
+    signal
+  });
+  if (!res.ok) throw new Error(`TTS stream error: ${res.status}`);
+  return res;
 }
 
 export async function endCall(sessionId, notes = '') {

@@ -182,6 +182,33 @@ def transcribe_multilingual_audio(audio_bytes: bytes, mime_type: str = "audio/we
 
 ELEVENLABS_FEMALE_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"  # Sarah - warm, natural female voice
 
+# Persistent HTTP client pool for ElevenLabs to eliminate per-turn TCP/TLS handshake latency
+_elevenlabs_client = None
+
+
+def _get_elevenlabs_client():
+    global _elevenlabs_client
+    if _elevenlabs_client is None:
+        import httpx
+        _elevenlabs_client = httpx.Client(
+            timeout=httpx.Timeout(12.0, connect=4.0),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=60.0),
+        )
+    return _elevenlabs_client
+
+
+def _get_elevenlabs_api_key() -> str:
+    from dotenv import dotenv_values
+    from app.config import settings
+
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), ".env")
+    env_vars = dotenv_values(env_path) if os.path.exists(env_path) else {}
+    return (
+        env_vars.get("ELEVENLABS_API_KEY")
+        or getattr(settings, "ELEVENLABS_API_KEY", None)
+        or os.getenv("ELEVENLABS_API_KEY", "")
+    ).strip().strip('"').strip("'")
+
 
 def normalize_text_for_tts(text: str) -> str:
     """Format Indian currency, BHK, and square footage for natural ElevenLabs pronunciation."""
@@ -197,29 +224,57 @@ def normalize_text_for_tts(text: str) -> str:
     return cleaned
 
 
+def stream_elevenlabs_speech(text: str, language: str = "English"):
+    """
+    Generator yielding low-latency MP3 audio chunks from ElevenLabs streaming endpoint.
+    Uses persistent HTTP connection pooling and optimize_streaming_latency=3.
+    """
+    api_key = _get_elevenlabs_api_key()
+    spoken_text = normalize_text_for_tts(text)
+    if not api_key or not spoken_text:
+        return
+
+    client = _get_elevenlabs_client()
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_FEMALE_VOICE_ID}/stream?optimize_streaming_latency=3"
+    headers = {
+        "xi-api-key": api_key,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg",
+    }
+    payload = {
+        "text": spoken_text,
+        "model_id": "eleven_flash_v2_5",
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.75,
+            "style": 0.2,
+            "use_speaker_boost": True,
+        },
+    }
+
+    try:
+        with client.stream("POST", url, headers=headers, json=payload) as resp:
+            if resp.status_code != 200:
+                logger.warning(f"ElevenLabs stream returned {resp.status_code}")
+                return
+            for chunk in resp.iter_bytes(chunk_size=4096):
+                if chunk:
+                    yield chunk
+    except Exception as e:
+        logger.warning(f"ElevenLabs stream error: {e}")
+
+
 def synthesize_elevenlabs_speech(text: str, language: str = "English") -> Optional[bytes]:
     """
-    Generate natural multilingual female speech (MP3) using ElevenLabs API.
-    Uses eleven_flash_v2_5 for ultra-low latency across English, Hindi, Telugu, Kannada, and Tamil.
+    Generate natural multilingual female speech (MP3) using ElevenLabs API with persistent connection pool.
     """
-    from dotenv import dotenv_values
-    from app.config import settings
-
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), ".env")
-    env_vars = dotenv_values(env_path) if os.path.exists(env_path) else {}
-    api_key = (
-        env_vars.get("ELEVENLABS_API_KEY")
-        or getattr(settings, "ELEVENLABS_API_KEY", None)
-        or os.getenv("ELEVENLABS_API_KEY", "")
-    ).strip().strip('"').strip("'")
-
+    api_key = _get_elevenlabs_api_key()
     if not api_key or not text or not text.strip():
         return None
 
-    import httpx
     import time
-
-    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_FEMALE_VOICE_ID}"
+    client = _get_elevenlabs_client()
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_FEMALE_VOICE_ID}/stream?optimize_streaming_latency=3"
     headers = {
         "xi-api-key": api_key,
         "Content-Type": "application/json",
@@ -239,18 +294,18 @@ def synthesize_elevenlabs_speech(text: str, language: str = "English") -> Option
 
     for attempt in range(2):
         try:
-            resp = httpx.post(url, headers=headers, json=payload, timeout=15.0)
+            resp = client.post(url, headers=headers, json=payload)
             if resp.status_code == 200 and resp.content:
                 return resp.content
             logger.warning(f"ElevenLabs TTS attempt {attempt + 1} returned {resp.status_code}: {resp.text[:200]}")
             if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
-                time.sleep(0.4)
+                time.sleep(0.25)
                 continue
             return None
         except Exception as e:
             logger.warning(f"ElevenLabs TTS attempt {attempt + 1} error: {e}")
             if attempt == 0:
-                time.sleep(0.3)
+                time.sleep(0.2)
                 continue
             return None
     return None

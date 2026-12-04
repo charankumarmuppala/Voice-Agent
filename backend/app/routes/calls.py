@@ -1,16 +1,68 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, UploadFile, File
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from app.services.email_service import send_booking_email_in_background
-from app.services.speech_service import transcribe_multilingual_audio, synthesize_elevenlabs_speech
+from app.services.speech_service import transcribe_multilingual_audio, synthesize_elevenlabs_speech, stream_elevenlabs_speech
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, desc
+from collections import deque
+import statistics
+import time
 import datetime
 import uuid
 from typing import List, Optional
 
 from app.database import get_db
 from app.models import CallSession, ChatMessage, Property, Lead, Appointment, CallRecord
+
+_LATENCY_HISTORY = {
+    "backend_turn_ms": deque(maxlen=100),
+    "tts_first_byte_ms": deque(maxlen=100),
+    "tts_total_ms": deque(maxlen=100),
+}
+
+
+def _record_metric(key: str, value_ms: float):
+    if value_ms >= 0:
+        _LATENCY_HISTORY[key].append(round(value_ms, 1))
+
+
+def _summarize_metric(samples: deque) -> dict:
+    vals = sorted(samples)
+    if not vals:
+        return {"count": 0, "avg_ms": None, "median_ms": None, "p95_ms": None}
+    p95_idx = min(len(vals) - 1, int(0.95 * (len(vals) - 1)))
+    return {
+        "count": len(vals),
+        "avg_ms": round(statistics.mean(vals), 1),
+        "median_ms": round(statistics.median(vals), 1),
+        "p95_ms": round(vals[p95_idx], 1),
+    }
+
+
+def _enrich_lead_in_background(session_id: str, profile: dict):
+    """Background CRM enrichment so nonessential lead updates never block voice latency."""
+    from app.database import SessionLocal
+    db = SessionLocal()
+    try:
+        cust_phone = profile.get("customer_phone")
+        if not cust_phone or cust_phone in ("+91 98450 12345", "", None):
+            return
+        lead = db.query(Lead).filter(Lead.phone == cust_phone).first()
+        if lead:
+            if profile.get("sentiment"):
+                lead.sentiment = profile["sentiment"]
+            if profile.get("lead_score"):
+                lead.lead_score = max(int(lead.lead_score or 0), int(profile["lead_score"]))
+            if profile.get("location") and not lead.preferred_location:
+                lead.preferred_location = profile["location"]
+            if profile.get("bhk") and not lead.preferred_bhk:
+                lead.preferred_bhk = profile["bhk"]
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
 from app.schemas import (
     CallStartRequest,
     CallStartResponse,
@@ -184,6 +236,39 @@ def text_to_speech(req: TTSRequest):
     return Response(content=audio_bytes, media_type="audio/mpeg")
 
 
+@router.post("/tts/stream")
+def text_to_speech_stream(req: TTSRequest):
+    """Stream low-latency MP3 audio chunks from ElevenLabs as soon as first bytes arrive."""
+    if not req.text or not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text cannot be empty")
+
+    def _timed_stream():
+        t_start = time.perf_counter()
+        first_chunk = True
+        for chunk in stream_elevenlabs_speech(req.text, req.language):
+            if first_chunk:
+                _record_metric("tts_first_byte_ms", (time.perf_counter() - t_start) * 1000.0)
+                first_chunk = False
+            yield chunk
+        _record_metric("tts_total_ms", (time.perf_counter() - t_start) * 1000.0)
+
+    return StreamingResponse(
+        _timed_stream(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/metrics/latency")
+def get_latency_metrics():
+    """Return real recorded latency statistics (avg, median, P95) for voice pipeline stages."""
+    return {
+        "backend_turn": _summarize_metric(_LATENCY_HISTORY["backend_turn_ms"]),
+        "tts_first_byte": _summarize_metric(_LATENCY_HISTORY["tts_first_byte_ms"]),
+        "tts_total": _summarize_metric(_LATENCY_HISTORY["tts_total_ms"]),
+    }
+
+
 @router.post("/start", response_model=CallStartResponse)
 def start_call(req: CallStartRequest, db: Session = Depends(get_db)):
     """Start a new voice/chat sales call session with EstateVoice AI."""
@@ -246,6 +331,7 @@ def start_call(req: CallStartRequest, db: Session = Depends(get_db)):
 @router.post("/{session_id}/message", response_model=CallMessageResponse)
 def send_call_message(session_id: str, req: CallMessageRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """Send user speech/text message to Gemini, get sales response and updated profile."""
+    t_turn_start = time.perf_counter()
     session = db.query(CallSession).filter(CallSession.session_id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail=f"Call session '{session_id}' not found")
@@ -366,6 +452,12 @@ def send_call_message(session_id: str, req: CallMessageRequest, background_tasks
         recommended_props = query.limit(3).all()
         if not recommended_props:
             recommended_props = db.query(Property).limit(3).all()
+
+    # Queue nonessential CRM enrichment in background
+    if updated_profile.get("customer_phone"):
+        background_tasks.add_task(_enrich_lead_in_background, session_id, dict(updated_profile))
+
+    _record_metric("backend_turn_ms", (time.perf_counter() - t_turn_start) * 1000.0)
 
     return {
         "session_id": session_id,
@@ -500,6 +592,12 @@ async def process_call_audio(
         session.status = "completed"
         session.ended_at = utcnow()
         db.commit()
+
+    # Queue nonessential CRM enrichment in background
+    if updated_profile.get("customer_phone"):
+        background_tasks.add_task(_enrich_lead_in_background, session_id, dict(updated_profile))
+
+    _record_metric("backend_turn_ms", (time.perf_counter() - t_turn_start) * 1000.0)
 
     return {
         "session_id": session_id,
