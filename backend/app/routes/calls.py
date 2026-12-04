@@ -40,9 +40,7 @@ def _save_appointment_if_needed(session, final_profile, ended_time, session_id, 
     if final_profile.get("slot_conflict"):
         return None
 
-    should_book = booking_ready or (
-        visit_interest in ["Interested", "Requested"]
-    )
+    should_book = bool(booking_ready)
     if not should_book:
         return None
 
@@ -332,10 +330,10 @@ def send_call_message(session_id: str, req: CallMessageRequest, background_tasks
 
     session.extracted_profile = updated_profile
 
-    # 5b. If booking_ready or visit requested, save or update appointment immediately (don't wait for call end)
+    # 5b. Create/update appointment only after slot validation & customer confirmation (booking_ready)
     appointment_id = updated_profile.get("appointment_id")
     rescheduled_just_now = bool(updated_profile.pop("rescheduled_just_now", False))
-    if updated_profile.get("booking_ready") or updated_profile.get("visit_interest") in ["Interested", "Requested"] or rescheduled_just_now:
+    if updated_profile.get("booking_ready") or rescheduled_just_now:
         appt = _save_appointment_if_needed(session, updated_profile, utcnow(), session_id, None, db)
         if appt:
             appointment_id = appt.appointment_id
@@ -483,7 +481,7 @@ async def process_call_audio(
 
     appointment_id = updated_profile.get("appointment_id")
     rescheduled_just_now = bool(updated_profile.pop("rescheduled_just_now", False))
-    if updated_profile.get("booking_ready") or updated_profile.get("visit_interest") in ["Interested", "Requested"] or rescheduled_just_now:
+    if updated_profile.get("booking_ready") or rescheduled_just_now:
         appt = _save_appointment_if_needed(session, updated_profile, utcnow(), session_id, None, db)
         if appt:
             appointment_id = appt.appointment_id

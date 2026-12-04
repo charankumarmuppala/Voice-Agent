@@ -1,13 +1,18 @@
 import datetime
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from app.models import Appointment
 
-BUSINESS_START_HOUR = 9   # 9:00 AM
-BUSINESS_END_HOUR = 19    # 7:00 PM (last 1-hr slot starts at 6:00 PM)
+try:
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TZ = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+BUSINESS_START_HOUR = 9   # 9:00 AM IST
+BUSINESS_END_HOUR = 19    # 7:00 PM IST (last 1-hr slot starts at 6:00 PM)
 SLOT_DURATION_MINUTES = 60
 ACTIVE_APPOINTMENT_STATUSES = ("Confirmed", "Scheduled")
 
@@ -17,7 +22,7 @@ RESCHEDULE_KEYWORDS = [
     "change the date", "change time", "change the time", "change the scheduled time",
     "change scheduled time", "change slot", "move my visit", "move my appointment",
     "move the appointment", "postpone", "prepone", "another day", "another time",
-    "different day", "different time", "instead", "shift my visit", "shift appointment",
+    "different day", "different time", "shift my visit", "shift appointment",
     "can we meet", "can i come", "update appointment", "update my visit",
     # Hindi
     "बदलना", "बदल", "रीशेड्यूल", "दूसरा समय", "दूसरा दिन", "आगे बढ़ा", "समय बदल", "तारीख बदल",
@@ -52,8 +57,8 @@ MONTH_MAP = {
 
 
 def get_local_now() -> datetime.datetime:
-    """Return current naive local datetime (consistent with SQLite Appointment.date_time storage)."""
-    return datetime.datetime.now().replace(second=0, microsecond=0)
+    """Return current naive Asia/Kolkata (IST) datetime consistent with SQLite Appointment.date_time storage."""
+    return datetime.datetime.now(IST_TZ).replace(tzinfo=None, second=0, microsecond=0)
 
 
 def detect_reschedule_intent(text: str, profile: Optional[Dict[str, Any]] = None) -> bool:
@@ -733,3 +738,354 @@ def handle_reschedule_turn(
         "profile": updated,
         "next_action": "RESCHEDULE_CONFLICT",
     }
+
+
+CANCEL_KEYWORDS = [
+    "cancel my appointment", "cancel the appointment", "cancel appointment",
+    "cancel my visit", "cancel the visit", "cancel visit", "call off my visit",
+    "अपॉइंटमेंट रद्द", "विजिट रद्द", "कैंसल",
+    "అపాయింట్‌మెంట్ రద్దు", "విజిట్ రద్దు", "క్యాన్సిల్",
+    "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರದ್ದು", "ಭೇಟಿ ರದ್ದು", "ಕ್ಯಾನ್సిಲ್",
+    "சந்திப்பை ரத்து", "பார்வையை ரத்து",
+]
+
+
+def detect_cancel_intent(text: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Detect whether the customer wants to cancel an existing scheduled appointment."""
+    if not text:
+        return False
+    low = text.lower().strip()
+    if any(kw in low for kw in CANCEL_KEYWORDS):
+        return True
+    prof = profile or {}
+    has_booking = bool(prof.get("appointment_id") or prof.get("conv_state") in ["BOOKED", "CLOSING"])
+    if has_booking and re.search(r'\b(cancel|drop|call off)\b.*\b(visit|appointment|booking|slot)\b', low):
+        return True
+    return False
+
+
+def handle_cancel_turn(
+    current_message: str,
+    profile: Dict[str, Any],
+    language: str = "English",
+    db: Optional[Session] = None,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Cancel an existing appointment, release its slot, and preserve conversation context."""
+    updated = dict(profile or {})
+    updated["language"] = language
+    lang = (language or "English").lower()
+
+    appt = find_customer_appointment(
+        db=db,
+        session_id=session_id,
+        appointment_id=updated.get("appointment_id"),
+        customer_phone=updated.get("customer_phone"),
+        customer_email=updated.get("customer_email"),
+    )
+    if appt is None:
+        if "hindi" in lang:
+            reply = "मुझे आपके लिए कोई सक्रिय अपॉइंटमेंट नहीं मिला। क्या आप कोई नई प्रॉपर्टी देखना चाहेंगे?"
+        elif "telugu" in lang:
+            reply = "మీ పేరు మీద యాక్టివ్ అపాయింట్‌మెంట్ ఏదీ లేదు. నేను మీకు ఇతర ప్రాపర్టీలను చూపించమంటారా?"
+        elif "kannada" in lang:
+            reply = "ನಿಮ್ಮ ಹೆಸರಿನಲ್ಲಿ ಯಾವುದೇ ಸಕ್ರಿಯ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಇಲ್ಲ. ನಾನು ನಿಮಗೆ ಬೇರೆ ಪ್ರಾಪರ್ಟಿಗಳನ್ನು ತೋರಿಸಲೇ?"
+        elif "tamil" in lang:
+            reply = "உங்கள் பெயரில் செயலில் உள்ள சந்திப்பு எதுவும் இல்லை. வேறு சொத்துக்களைப் பார்க்க விரும்புகிறீர்களா?"
+        else:
+            reply = "I couldn't find an active appointment on file to cancel. Would you like to explore properties or schedule a new visit instead?"
+        return {"reply": reply, "profile": updated, "next_action": "NO_APPOINTMENT"}
+
+    appt.status = "Cancelled"
+    existing_notes = (appt.notes or "").strip()
+    appt.notes = f"{existing_notes} | Cancelled by customer.".strip(" |")
+    if db is not None:
+        db.flush()
+
+    updated["booking_ready"] = False
+    updated["visit_interest"] = "Not Interested"
+    updated["visit_slot"] = None
+    updated["visit_date_iso"] = None
+    updated["conv_state"] = "RECOMMEND"
+    updated.pop("appointment_id", None)
+    for k in ("reschedule_active", "reschedule_target_date", "reschedule_target_time", "suggested_alternative_iso"):
+        updated.pop(k, None)
+
+    if "hindi" in lang:
+        reply = f"{appt.property_name} के लिए आपकी अपॉइंटमेंट रद्द कर दी गई है और स्लॉट खाली कर दिया गया है। क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?"
+    elif "telugu" in lang:
+        reply = f"{appt.property_name} కోసం మీ అపాయింట్‌మెంట్ రద్దు చేయబడింది. నేను మీకు ఇంకేమైనా సహాయం చేయగలనా?"
+    elif "kannada" in lang:
+        reply = f"{appt.property_name} ಗಾಗಿ ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ. ನಾನು ನಿಮಗೆ ಬೇರೆ ಏನಾದರೂ ಸಹಾಯ ಮಾಡಬಹುದೇ?"
+    elif "tamil" in lang:
+        reply = f"{appt.property_name} க்கான உங்கள் சந்திப்பு ரத்து செய்யப்பட்டது. நான் உங்களுக்கு வேறு ஏதேனும் உதவி செய்ய முடியுமா?"
+    else:
+        reply = f"I have cancelled your appointment for {appt.property_name} and released that time slot. Please let me know if you'd like to explore other properties or rebook anytime."
+
+    return {"reply": reply, "profile": updated, "next_action": "CANCELLED_APPOINTMENT"}
+
+
+BOOKING_KEYWORDS = [
+    "book an appointment", "book appointment", "schedule an appointment", "schedule appointment",
+    "book a visit", "book visit", "schedule a visit", "schedule visit",
+    "book a site visit", "schedule a site visit", "book it", "book this", "book that",
+    "want to visit", "like to visit", "would like to visit", "tour the property", "see the property",
+    "విజిట్ బుక్", "అపాయింట్‌మెంట్ బుక్", "చూడాలని ఉంది", "సైట్ విజిట్",
+    "ವಿಜಿಟ್ ಬುಕ್", "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್", "ಸೈಟ್ ಭೇಟಿ", "ನೋಡಬೇಕು",
+    "विजिट बुक", "अपॉइंटमेंट बुक", "साइट विजिट", "देखना चाहता", "देखना चाहती",
+    "பார்வை பதிவு", "சந்திப்பு பதிவு",
+]
+
+
+def detect_booking_intent(text: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Detect whether the customer is initiating or continuing a new visit booking."""
+    if not text:
+        return False
+    low = text.lower().strip()
+    prof = profile or {}
+    if prof.get("conv_state") in ["BOOKING_PROPERTY", "BOOKING_WHEN", "BOOKING_TIME", "BOOKING_DATE", "BOOKING_ALTERNATIVE"]:
+        return True
+    if any(kw in low for kw in BOOKING_KEYWORDS):
+        return True
+    if prof.get("conv_state") == "RECOMMEND" and any(
+        re.search(r'\b' + re.escape(w) + r'\b', low) if w.isascii() else (w in low)
+        for w in ["yes", "sure", "okay", "ok", "haan", "avunu", "haudu", "aamaam", "book", "visit", "tomorrow", "saturday", "sunday"]
+    ):
+        return True
+    return False
+
+
+def handle_booking_turn(
+    current_message: str,
+    profile: Dict[str, Any],
+    language: str = "English",
+    db: Optional[Session] = None,
+    now_dt: Optional[datetime.datetime] = None,
+    known_properties: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Natural multi-turn appointment booking workflow:
+    - Identifies selected property (asks if ambiguous across multiple discussed properties)
+    - Asks when customer is available if date/time missing
+    - Asks only for time if date-only, or only for date if time-only
+    - Validates Asia/Kolkata past dates, business hours (9 AM - 7 PM), and DB slot conflicts
+    - Suggests genuine available alternative slots if booked
+    - Transitions to COLLECT_PHONE / CONFIRM_EMAIL before creating the DB appointment
+    """
+    updated = dict(profile or {})
+    updated["language"] = language
+    lang = (language or "English").lower()
+    low = (current_message or "").lower().strip()
+    honorific = updated.get("customer_honorific")
+    polite_suffix = f", {honorific}" if honorific else ""
+
+    # 1. Identify target property
+    if known_properties:
+        for pname in known_properties:
+            if pname.lower() in low:
+                updated["property_name"] = pname
+                break
+
+    if not updated.get("property_name"):
+        discussed = updated.get("discussed_properties") or []
+        if len(discussed) == 1:
+            updated["property_name"] = discussed[0]
+        elif len(discussed) > 1:
+            updated["conv_state"] = "BOOKING_PROPERTY"
+            opts = ", ".join(discussed[:3])
+            if "hindi" in lang:
+                reply = f"बिल्कुल{polite_suffix}! आप इनमें से किस प्रॉपर्टी की विजिट बुक करना चाहेंगे: {opts}?"
+            elif "telugu" in lang:
+                reply = f"తప్పకుండా! మీరు వీటిలో ఏ ప్రాపర్టీని సందర్శించాలనుకుంటున్నారు: {opts}?"
+            elif "kannada" in lang:
+                reply = f"ಖಂಡಿತ! ನೀವು ಇವುಗಳಲ್ಲಿ ಯಾವ ಪ್ರಾಪರ್ಟಿಗೆ ಭೇಟಿ ನೀಡಲು ಬಯಸುತ್ತೀರಿ: {opts}?"
+            elif "tamil" in lang:
+                reply = f"கண்டிப்பாக! இவற்றில் எந்த சொத்தைப் பார்க்க விரும்புகிறீர்கள்: {opts}?"
+            else:
+                reply = f"Certainly{polite_suffix}! Which property would you like to schedule the visit for: {opts}?"
+            return {"reply": reply, "profile": updated, "next_action": "BOOKING_ASK_PROPERTY"}
+
+    # 2. Check if customer is accepting a suggested alternative booking slot
+    is_affirmative = any(
+        re.search(r'\b' + re.escape(w) + r'\b', low) if w.isascii() else (w in low)
+        for w in [
+            "yes", "yeah", "yep", "sure", "ok", "okay", "fine", "works", "that works",
+            "haan", "ha", "theek", "avunu", "sare", "sari", "haudu", "aamaam",
+            "ಹೌದು", "ಸರಿ", "సరే", "అవును", "हाँ", "ठीक", "சரி", "ஆம்"
+        ]
+    )
+    is_negative = any(
+        re.search(r'\b' + re.escape(w) + r'\b', low) if w.isascii() else (w in low)
+        for w in ["no", "nope", "nahi", "nahin", "illa", "illai", "kaadu", "వద్దు", "ಇಲ್ಲ", "नहीं", "இல்லை"]
+    )
+
+    if updated.get("booking_suggested_alt_iso") and is_affirmative and not is_negative:
+        alt_dt = datetime.datetime.fromisoformat(updated["booking_suggested_alt_iso"])
+        is_valid, reason, next_alt = validate_slot(db=db, candidate_dt=alt_dt, now_dt=now_dt)
+        if is_valid:
+            updated["visit_slot"] = format_slot_human(alt_dt)
+            updated["visit_date_iso"] = alt_dt.isoformat()
+            updated["visit_interest"] = "Requested"
+            updated.pop("booking_suggested_alt_iso", None)
+            updated.pop("booking_target_date", None)
+            updated.pop("booking_target_time", None)
+            return _transition_to_contact_or_confirm(updated, language, polite_suffix)
+        updated["booking_suggested_alt_iso"] = next_alt.isoformat() if next_alt else None
+        updated["conv_state"] = "BOOKING_ALTERNATIVE"
+        return {
+            "reply": get_reschedule_message(reason, language, alt_str=format_slot_human(next_alt) if next_alt else ""),
+            "profile": updated,
+            "next_action": "BOOKING_CONFLICT",
+        }
+
+    # 3. Parse date & time from current message
+    parsed = parse_date_time_components(current_message, base_dt=now_dt)
+    if parsed["invalid_time"] or parsed["invalid_date"]:
+        updated["conv_state"] = "BOOKING_TIME"
+        return {
+            "reply": get_reschedule_message("invalid_time", language),
+            "profile": updated,
+            "next_action": "BOOKING_INVALID_TIME",
+        }
+
+    if parsed["has_date"] and parsed["date"]:
+        updated["booking_target_date"] = parsed["date"].isoformat()
+        updated.pop("booking_suggested_alt_iso", None)
+    if parsed["has_time"] and parsed["time"]:
+        updated["booking_target_time"] = parsed["time"].strftime("%H:%M")
+        updated.pop("booking_suggested_alt_iso", None)
+
+    target_date_str = updated.get("booking_target_date")
+    target_time_str = updated.get("booking_target_time")
+
+    if not target_date_str and not target_time_str:
+        updated["conv_state"] = "BOOKING_WHEN"
+        if "hindi" in lang:
+            reply = f"बिल्कुल{polite_suffix}! आप प्रॉपर्टी विजिट के लिए कब उपलब्ध रहेंगे?"
+        elif "telugu" in lang:
+            reply = f"తప్పకుండా! ప్రాపర్టీ విజిట్ కోసం మీరు ఎప్పుడు అందుబాటులో ఉంటారు?"
+        elif "kannada" in lang:
+            reply = f"ಖಂಡಿತ! ಪ್ರಾಪರ್ಟಿ ಭೇಟಿಗಾಗಿ ನೀವು ಯಾವಾಗ ಲಭ್ಯವಿರುತ್ತೀರಿ?"
+        elif "tamil" in lang:
+            reply = f"கண்டிப்பாக! சொத்து பார்வைக்கு நீங்கள் எப்போது வர வசதியாக இருக்கும்?"
+        else:
+            reply = f"Absolutely{polite_suffix}! When would you be available for a property visit?"
+        return {"reply": reply, "profile": updated, "next_action": "BOOKING_ASK_WHEN"}
+
+    if target_date_str and not target_time_str:
+        d_obj = datetime.date.fromisoformat(target_date_str)
+        updated["conv_state"] = "BOOKING_TIME"
+        if "hindi" in lang:
+            reply = f"जी, {format_date_human(d_obj)} ठीक है। आपके लिए कौन सा समय सुविधाजनक रहेगा?"
+        elif "telugu" in lang:
+            reply = f"సరే, {format_date_human(d_obj)} బాగుంది. మీకు ఏ సమయం అనుకూలంగా ఉంటుంది?"
+        elif "kannada" in lang:
+            reply = f"ಸರಿ, {format_date_human(d_obj)} ಸೂಕ್ತವಾಗಿದೆ. ನಿಮಗೆ ಯಾವ ಸಮಯ ಅನುಕೂಲವಾಗುತ್ತದೆ?"
+        elif "tamil" in lang:
+            reply = f"சரி, {format_date_human(d_obj)} நன்றாக உள்ளது. உங்களுக்கு எந்த நேரம் வசதியாக இருக்கும்?"
+        else:
+            reply = f"Sure{polite_suffix}, {format_date_human(d_obj)} works. What time would be convenient for you?"
+        return {"reply": reply, "profile": updated, "next_action": "BOOKING_ASK_TIME"}
+
+    if target_time_str and not target_date_str:
+        t_obj = datetime.datetime.strptime(target_time_str, "%H:%M").time()
+        updated["conv_state"] = "BOOKING_DATE"
+        if "hindi" in lang:
+            reply = f"जी, {format_time_human(t_obj)} ठीक रहेगा। आप किस तारीख को विजिट करना चाहेंगे?"
+        elif "telugu" in lang:
+            reply = f"సరే, {format_time_human(t_obj)} బాగుంది. మీరు ఏ తేదీన సందర్శించాలనుకుంటున్నారు?"
+        elif "kannada" in lang:
+            reply = f"ಸರಿ, {format_time_human(t_obj)} ಸೂಕ್ತವಾಗಿದೆ. ಯಾವ ದಿನಾಂಕದಂದು ಭೇಟಿ ನೀಡಲು ಬಯಸುತ್ತೀರಿ?"
+        elif "tamil" in lang:
+            reply = f"சரி, {format_time_human(t_obj)} சரியாக இருக்கும். எந்த தேதியில் வர விரும்புகிறீர்கள்?"
+        else:
+            reply = f"Certainly{polite_suffix}, {format_time_human(t_obj)} works. Which date would you prefer?"
+        return {"reply": reply, "profile": updated, "next_action": "BOOKING_ASK_DATE"}
+
+    # 4. Both date & time present -> validate slot against IST now, business hours & DB
+    d_obj = datetime.date.fromisoformat(target_date_str)
+    t_obj = datetime.datetime.strptime(target_time_str, "%H:%M").time()
+    cand_dt = datetime.datetime.combine(d_obj, t_obj)
+    is_valid, reason, alt_dt = validate_slot(db=db, candidate_dt=cand_dt, now_dt=now_dt)
+
+    if not is_valid:
+        if reason == "past_datetime":
+            updated.pop("booking_target_date", None)
+            updated.pop("booking_target_time", None)
+        else:
+            updated.pop("booking_target_time", None)
+        updated["booking_suggested_alt_iso"] = alt_dt.isoformat() if alt_dt else None
+        updated["conv_state"] = "BOOKING_ALTERNATIVE"
+        return {
+            "reply": get_reschedule_message(reason, language, alt_str=format_slot_human(alt_dt) if alt_dt else ""),
+            "profile": updated,
+            "next_action": "BOOKING_CONFLICT",
+        }
+
+    # Slot is valid & available!
+    updated["visit_slot"] = format_slot_human(cand_dt)
+    updated["visit_date_iso"] = cand_dt.isoformat()
+    updated["visit_interest"] = "Requested"
+    updated.pop("booking_target_date", None)
+    updated.pop("booking_target_time", None)
+    updated.pop("booking_suggested_alt_iso", None)
+    return _transition_to_contact_or_confirm(updated, language, polite_suffix)
+
+
+def _transition_to_contact_or_confirm(
+    updated: Dict[str, Any],
+    language: str,
+    polite_suffix: str = "",
+) -> Dict[str, Any]:
+    """After validating a visit slot, collect missing phone/email or finalize booking."""
+    lang = (language or "English").lower()
+    pname = updated.get("property_name") or "the property"
+    slot = updated.get("visit_slot")
+
+    has_phone = bool(
+        updated.get("phone_confirmed")
+        or (updated.get("customer_phone") and updated["customer_phone"] not in ["+91 98450 12345", "", None])
+    )
+    has_email = bool(updated.get("email_confirmed") and updated.get("customer_email"))
+
+    if not has_phone:
+        updated["conv_state"] = "COLLECT_PHONE"
+        if "hindi" in lang:
+            reply = f"बहुत बढ़िया{polite_suffix}! {pname} के लिए {slot} उपलब्ध है। बुकिंग कन्फर्म करने के लिए कृपया अपना 10 अंकों का मोबाइल नंबर बताएं।"
+        elif "telugu" in lang:
+            reply = f"చాలా బాగుంది! {pname} కోసం {slot} అందుబాటులో ఉంది. మీ బుకింగ్ కన్ఫర్మ్ చేయడానికి దయచేసి మీ 10 అంకెల మొబైల్ నంబర్ చెప్పగలరా?"
+        elif "kannada" in lang:
+            reply = f"ಉತ್ತಮ! {pname} ಗೆ {slot} ಲಭ್ಯವಿದೆ. ಬುಕಿಂಗ್ ದೃಢೀಕರಿಸಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ 10 ಅಂಕಿಯ ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯನ್ನು ತಿಳಿಸಿ."
+        elif "tamil" in lang:
+            reply = f"மிக நல்லது! {pname} க்கு {slot} கிடைக்கிறது. முன்பதிவை உறுதிப்படுத்த உங்கள் 10 இலக்க மொபைல் எண்ணைத் தெரிவிக்கவும்."
+        else:
+            reply = f"Good news{polite_suffix} — {slot} is available for {pname}. May I have your 10-digit phone number to confirm your visit?"
+        return {"reply": reply, "profile": updated, "next_action": "COLLECT_PHONE"}
+
+    if not has_email:
+        updated["conv_state"] = "COLLECT_EMAIL"
+        if "hindi" in lang:
+            reply = f"{pname} के लिए {slot} उपलब्ध है। कन्फर्मेशन और ब्रोशर भेजने के लिए कृपया अपना ईमेल एड्रेस बताएं।"
+        elif "telugu" in lang:
+            reply = f"{pname} కోసం {slot} అందుబాటులో ఉంది. కన్ఫర్మేషన్ మరియు బ్రోచర్ పంపడానికి దయచేసి మీ ఇమెయిల్ అడ్రస్ చెప్పగలరా?"
+        elif "kannada" in lang:
+            reply = f"{pname} ಗೆ {slot} ಲಭ್ಯವಿದೆ. ದೃಢೀಕರಣ ಮತ್ತು ಬ್ರೋಷರ್ ಕಳುಹಿಸಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ತಿಳಿಸಿ."
+        elif "tamil" in lang:
+            reply = f"{pname} க்கு {slot} கிடைக்கிறது. உறுதிப்படுத்தல் மற்றும் புரோஷர் அனுப்ப உங்கள் மின்னஞ்சல் முகவரியைத் தெரிவிக்கவும்."
+        else:
+            reply = f"{slot} is available for {pname}. Could you please share your email address so we can send your visit pass and brochure?"
+        return {"reply": reply, "profile": updated, "next_action": "COLLECT_EMAIL"}
+
+    updated["booking_ready"] = True
+    updated["conv_state"] = "BOOKED"
+    if "hindi" in lang:
+        reply = f"आपकी {pname} की विजिट {slot} के लिए कन्फर्म हो गई है। क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?"
+    elif "telugu" in lang:
+        reply = f"{pname} కోసం మీ విజిట్ {slot}కి కన్ఫర్మ్ అయింది. నేను మీకు ఇంకేమైనా సహాయం చేయగలనా?"
+    elif "kannada" in lang:
+        reply = f"{pname} ಗೆ ನಿಮ್ಮ ಭೇಟಿ {slot}ಕ್ಕೆ ದೃಢೀಕರಿಸಲಾಗಿದೆ. ನಾನು ನಿಮಗೆ ಬೇರೆ ಏನಾದರೂ ಸಹಾಯ ಮಾಡಬೇಕೇ?"
+    elif "tamil" in lang:
+        reply = f"{pname} க்கான உங்கள் பார்வை {slot} க்கு உறுதி செய்யப்பட்டது. வேறு ஏதேனும் உதவி வேண்டுமா?"
+    else:
+        reply = f"Your visit to {pname} is confirmed for {slot}. Is there anything else I can help you with?"
+    return {"reply": reply, "profile": updated, "next_action": "BOOKED"}

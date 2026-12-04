@@ -183,6 +183,20 @@ def transcribe_multilingual_audio(audio_bytes: bytes, mime_type: str = "audio/we
 ELEVENLABS_FEMALE_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"  # Sarah - warm, natural female voice
 
 
+def normalize_text_for_tts(text: str) -> str:
+    """Format Indian currency, BHK, and square footage for natural ElevenLabs pronunciation."""
+    if not text:
+        return ""
+    cleaned = re.sub(r'[*#_`~]', '', text)
+    cleaned = re.sub(r'₹\s*(\d+(?:\.\d+)?)\s*Cr\b', r'\1 crore rupees', cleaned, flags=re.I)
+    cleaned = re.sub(r'₹\s*(\d+(?:\.\d+)?)\s*Lakhs?\b', r'\1 lakh rupees', cleaned, flags=re.I)
+    cleaned = re.sub(r'₹\s*(\d+(?:,\d+)*)', r'\1 rupees', cleaned)
+    cleaned = re.sub(r'\b(\d+)\s*BHK\b', r'\1 B H K', cleaned, flags=re.I)
+    cleaned = re.sub(r'\bsq\.?\s*ft\.?\b', 'square feet', cleaned, flags=re.I)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    return cleaned
+
+
 def synthesize_elevenlabs_speech(text: str, language: str = "English") -> Optional[bytes]:
     """
     Generate natural multilingual female speech (MP3) using ElevenLabs API.
@@ -211,8 +225,9 @@ def synthesize_elevenlabs_speech(text: str, language: str = "English") -> Option
         "Content-Type": "application/json",
         "Accept": "audio/mpeg",
     }
+    spoken_text = normalize_text_for_tts(text)
     payload = {
-        "text": text.strip(),
+        "text": spoken_text,
         "model_id": "eleven_flash_v2_5",
         "voice_settings": {
             "stability": 0.5,

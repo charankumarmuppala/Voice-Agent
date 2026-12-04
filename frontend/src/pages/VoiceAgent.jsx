@@ -196,6 +196,8 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
   const audioChunksRef = useRef([]);
   const mediaStreamRef = useRef(null);
   const currentAudioRef = useRef(null);
+  const speakRequestIdRef = useRef(0);
+  const lastSubmittedRef = useRef({ text: '', time: 0 });
 
   useEffect(() => {
     callActiveRef.current = callActive;
@@ -361,6 +363,19 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     return nativeVoices[0];
   }
 
+  function stopSpeaking() {
+    speakRequestIdRef.current += 1;
+    if (currentAudioRef.current) {
+      try {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.onended = null;
+        currentAudioRef.current.onerror = null;
+      } catch (e) {}
+    }
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
+  }
+
   // Text-to-Speech exclusively using ElevenLabs Neural Voice with persistent Audio player
   async function speakResponse(text, onEndCallback) {
     const cleanedText = cleanSpeechText(text);
@@ -370,6 +385,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     }
 
     clearSilenceTimers();
+    const reqId = ++speakRequestIdRef.current;
 
     // STRICT FEEDBACK PREVENTION: Immediately lock speaking ref and stop microphone before audio starts
     isSpeakingRef.current = true;
@@ -392,6 +408,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
     }
 
     const cleanupAndResume = () => {
+      if (speakRequestIdRef.current !== reqId) return;
       isSpeakingRef.current = false;
       setIsSpeaking(false);
 
@@ -411,7 +428,7 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
 
     try {
       const audioBlob = await synthesizeSpeech(cleanedText, languageRef.current);
-      if (!callActiveRef.current && !onEndCallback) {
+      if (speakRequestIdRef.current !== reqId || (!callActiveRef.current && !onEndCallback)) {
         cleanupAndResume();
         return;
       }
@@ -694,7 +711,20 @@ export default function VoiceAgent({ onVisitBooked, darkMode }) {
       isSubmittingRef.current = false;
       return;
     }
-    const initialText = text ? text.trim() : '🎤 [Processing voice audio...]';
+    // Stop any active agent speech immediately when the customer interrupts
+    stopSpeaking();
+
+    const trimmed = (text || '').trim();
+    const nowMs = Date.now();
+    if (trimmed && lastSubmittedRef.current.text === trimmed && nowMs - lastSubmittedRef.current.time < 1500) {
+      isSubmittingRef.current = false;
+      return;
+    }
+    if (trimmed) {
+      lastSubmittedRef.current = { text: trimmed, time: nowMs };
+    }
+
+    const initialText = trimmed || '🎤 [Processing voice audio...]';
     const userMsgId = Date.now();
 
     // Append user message

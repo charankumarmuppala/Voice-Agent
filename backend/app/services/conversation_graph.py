@@ -194,10 +194,11 @@ def extract_node(state: AgentState) -> Dict[str, Any]:
     if b_match:
         prof["budget"] = b_match.group(1)
 
-    # Visit request (skip if rescheduling so old visit_slot is not overwritten)
-    from app.services.appointment_service import detect_reschedule_intent
+    # Visit request (never fabricate a default slot when date/time is not provided)
+    from app.services.appointment_service import detect_reschedule_intent, detect_cancel_intent, parse_date_time_components
     is_rescheduling = bool(prof.get("reschedule_active")) or detect_reschedule_intent(msg, prof)
-    if not is_rescheduling:
+    is_cancelling = detect_cancel_intent(msg, prof)
+    if not is_rescheduling and not is_cancelling:
         visit_words = [
             "visit", "see", "tour", "saturday", "sunday", "tomorrow", "book", "schedule",
             "భేటి", "విజిట్", "చూడాలి", "చూద్దాం", "శనివారం", "ఆదివారం",
@@ -207,11 +208,13 @@ def extract_node(state: AgentState) -> Dict[str, Any]:
         if any(w in low for w in visit_words):
             prof["visit_interest"] = "Requested"
             prof["lead_score"] = 92
-            slot = "Saturday 11:00 AM" if any(w in low for w in ["saturday", "శనివారం", "ಶನಿವಾರ", "शनिवार"]) else (
-                "Sunday 11:00 AM" if any(w in low for w in ["sunday", "ఆదివారం", "ಭಾನುವಾರ", "रविवार"]) else "Tomorrow 11:00 AM"
-            )
-            prof["visit_slot"] = slot
-            prof["booking_ready"] = True
+            parsed_dt = parse_date_time_components(msg)
+            if parsed_dt["has_date"] and parsed_dt["has_time"] and parsed_dt["date"] and parsed_dt["time"]:
+                import datetime as _dt
+                from app.services.appointment_service import format_slot_human
+                comb = _dt.datetime.combine(parsed_dt["date"], parsed_dt["time"])
+                prof["visit_slot"] = format_slot_human(comb)
+                prof["visit_date_iso"] = comb.isoformat()
 
     for p_name in ["Prestige Willow Park", "Assetz Marq", "Sobha Dream Acres", "Brigade Horizon", "Godrej Royale Woods"]:
         if p_name.lower() in low:
@@ -357,6 +360,45 @@ def reschedule_node(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def cancel_node(state: AgentState) -> Dict[str, Any]:
+    """Node 7: Dedicated CANCEL_APPOINTMENT workflow node."""
+    from app.services.appointment_service import handle_cancel_turn
+    prof = dict(state.get("profile") or {})
+    lang = state.get("language", "English")
+    db = state.get("db")
+    res = handle_cancel_turn(
+        current_message=state["current_message"],
+        profile=prof,
+        language=lang,
+        db=db,
+        session_id=prof.get("session_id"),
+    )
+    return {
+        "reply": res["reply"],
+        "profile": res["profile"],
+        "next_action": "CANCEL_APPOINTMENT",
+    }
+
+
+def booking_node(state: AgentState) -> Dict[str, Any]:
+    """Node 8: Natural multi-turn BOOK_APPOINTMENT workflow node."""
+    from app.services.appointment_service import handle_booking_turn
+    prof = dict(state.get("profile") or {})
+    lang = state.get("language", "English")
+    db = state.get("db")
+    res = handle_booking_turn(
+        current_message=state["current_message"],
+        profile=prof,
+        language=lang,
+        db=db,
+    )
+    return {
+        "reply": res["reply"],
+        "profile": res["profile"],
+        "next_action": res.get("next_action", "BOOK_APPOINTMENT"),
+    }
+
+
 def closing_node(state: AgentState) -> Dict[str, Any]:
     """Node 5: Answers questions or gracefully ends call with warm female thank you."""
     prof = dict(state.get("profile") or {})
@@ -395,7 +437,7 @@ def closing_node(state: AgentState) -> Dict[str, Any]:
 
 def route_conversation(state: AgentState) -> str:
     """Decides which LangGraph node handles the next action based on state."""
-    from app.services.appointment_service import detect_reschedule_intent
+    from app.services.appointment_service import detect_reschedule_intent, detect_cancel_intent, detect_booking_intent
     raw_msg = state["current_message"]
     msg = raw_msg.lower()
     prof = state.get("profile") or {}
@@ -407,9 +449,12 @@ def route_conversation(state: AgentState) -> str:
     ]
     is_q = any(q in msg for q in ["?", "what", "where", "how", "pool", "gym", "price", "amenit"])
 
-    # Dedicated RESCHEDULE_APPOINTMENT intent routing (must precede closing/contact nodes)
+    # Dedicated RESCHEDULE_APPOINTMENT / CANCEL_APPOINTMENT intent routing
     if prof.get("reschedule_active") or detect_reschedule_intent(raw_msg, prof):
         return "RESCHEDULE_APPOINTMENT"
+
+    if detect_cancel_intent(raw_msg, prof):
+        return "CANCEL_APPOINTMENT"
 
     is_correction = any(w in msg for w in ["wrong", "correction", "email is", "phone is", "number is", "actually", "@", "dot", "mistake"])
 
@@ -424,18 +469,16 @@ def route_conversation(state: AgentState) -> str:
     if any(w in msg for w in closing_triggers) and not is_q and prof.get("conv_state") in ["RECOMMEND", "BOOKED", "CLOSING", "COLLECT_EMAIL", "CONFIRM_EMAIL"]:
         return "closing_node"
 
-    # If criteria are present (location, BHK, budget) and user hasn't explicitly booked a visit slot
-    has_criteria = bool(prof.get("location") and (prof.get("bhk") or prof.get("budget")))
-    visit_booking_in_msg = any(w in msg for w in ["book", "schedule", "sunday", "saturday", "tomorrow", "confirm visit", "book visit", "schedule visit", "భేటి", "విజిట్", "ವಿಜಿಟ್", "विजिट"])
+    # Natural multi-turn booking flow when visit/booking is initiated or in progress
+    if detect_booking_intent(raw_msg, prof):
+        return "BOOK_APPOINTMENT"
 
-    if has_criteria and not visit_booking_in_msg:
-        return "rag_search_node"
-
-    # If visit is requested or contact collection active
-    if prof.get("visit_interest") in ["Requested", "Interested"] or prof.get("conv_state") in ["COLLECT_PHONE", "CONFIRM_PHONE", "COLLECT_EMAIL", "CONFIRM_EMAIL"]:
+    # If contact collection is already active
+    if prof.get("conv_state") in ["COLLECT_PHONE", "CONFIRM_PHONE", "COLLECT_EMAIL", "CONFIRM_EMAIL"]:
         return "contact_node"
 
     # If criteria are present (location, BHK, budget), route to RAG search then recommendation
+    has_criteria = bool(prof.get("location") and (prof.get("bhk") or prof.get("budget")))
     if has_criteria or prof.get("conv_state") in ["RECOMMEND", "CONFIG"]:
         return "rag_search_node"
 
@@ -453,6 +496,8 @@ def build_estatevoice_graph():
     builder.add_node("recommendation_node", recommendation_node)
     builder.add_node("contact_node", contact_node)
     builder.add_node("reschedule_node", reschedule_node)
+    builder.add_node("cancel_node", cancel_node)
+    builder.add_node("booking_node", booking_node)
     builder.add_node("closing_node", closing_node)
 
     builder.set_entry_point("extract_node")
@@ -464,6 +509,8 @@ def build_estatevoice_graph():
             "rag_search_node": "rag_search_node",
             "contact_node": "contact_node",
             "RESCHEDULE_APPOINTMENT": "reschedule_node",
+            "CANCEL_APPOINTMENT": "cancel_node",
+            "BOOK_APPOINTMENT": "booking_node",
             "closing_node": "closing_node"
         }
     )
@@ -472,6 +519,8 @@ def build_estatevoice_graph():
     builder.add_edge("recommendation_node", END)
     builder.add_edge("contact_node", END)
     builder.add_edge("reschedule_node", END)
+    builder.add_edge("cancel_node", END)
+    builder.add_edge("booking_node", END)
     builder.add_edge("closing_node", END)
 
     return builder.compile()

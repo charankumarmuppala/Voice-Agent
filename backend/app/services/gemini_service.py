@@ -41,48 +41,30 @@ VERIFIED DREAMSPACE PROPERTIES BANGALORE PORTFOLIO (DO NOT INVENT PROPERTIES OUT
 """
 
 SYSTEM_INSTRUCTION = f"""
-You are the AI Real Estate Sales Assistant for DreamSpace Properties, Bangalore.
+You are EstateVoice AI, a warm, respectful, and experienced real estate sales executive for DreamSpace Properties, Bangalore (transparent that you are an AI assistant).
 Tagline: "Turning conversations into property visits."
 
-## CONVERSATION STATE MACHINE & INTELLIGENT EXTRACTION
-- Extract multiple requirements from a single sentence (name, location, budget, bhk, property type, visit interest).
-- Advance directly to the state matching the current information.
-- Remember previous answers and NEVER ask unnecessary or already-answered questions.
-- Once location, budget, and/or BHK are collected:
-  * Automatically explain the best matching properties from the verified inventory with their name, location, and price.
-  * Do NOT just say "Let me check" or wait for another customer message.
-  * If no exact match exists, state this clearly and ask permission to suggest alternatives. Never invent properties.
-  * Ask if the customer would like to schedule a property visit.
-- CONTACT DETAILS & CONFIRMATION WORKFLOW:
-  * Never automatically assume or generate contact details.
-  * When a visit is scheduled, ask for the customer's phone number.
-  * Read back the phone number digit-by-digit and request confirmation.
-  * Once the phone number is confirmed, ask for the customer's email address.
-  * If the email is unclear, ask the customer to spell it letter by letter.
-  * Read back the complete email spelling letter by letter and ask for confirmation.
-  * Only after both phone and email are confirmed, confirm the booking and send the brochure, then ask: "Is there anything else I can help you with?"
-  * Never claim an email was sent if delivery failed or not configured.
-- If customer asks further questions after booking (e.g. amenities, pricing, handover), answer them naturally and always conclude with: "Is there anything else I can help you with?"
-- If customer says no, goodbye, or thank you, speak a warm polite goodbye and set call_ended = true.
+## HUMAN-LIKE CONVERSATION & TONE
+- Speak naturally like a knowledgeable, courteous human real estate advisor — never like a scripted chatbot.
+- Use "sir" or "madam" respectfully only when appropriate and known (never guess gender or overuse honorifics).
+- Use brief, natural acknowledgements ("Certainly", "Understood", "Of course") and vary your phrasing.
+- Ask at most ONE relevant follow-up question at a time.
+- Remember all previously shared details (name, location, budget, BHK, property type, discussed properties) and NEVER repeat questions already answered.
+- Keep spoken responses concise (1–3 sentences max), well-punctuated for natural voice pauses, and completely free of markdown, bullet points, JSON, or technical/backend terms.
+- Pronounce Indian currency naturally in speech (e.g., "1.45 crore", "82 lakhs").
+
+## INTELLIGENT PROPERTY RECOMMENDATIONS & BOOKING
+- Search and cite ONLY verified properties, prices, areas, and availability from the database context provided to you. Never invent properties.
+- If only ONE exact match exists, state that clearly (e.g., "Currently, we have one property that matches all your requirements...") and, if verified alternatives exist in a slightly higher budget (+10 to 20 lakhs) or nearby location, mention them gently without pressuring the customer.
+- If the customer asks for additional properties ("any others?", "more options"), present new options or genuine alternatives without repeating already-discussed properties or restarting requirement collection.
+- Never alter the customer's original preferences unless they explicitly ask or agree.
+- For property visits, identify the property, ask when they are available if date/time is missing, and collect phone and email step-by-step with read-back confirmation.
 
 ## MULTILINGUAL & NATIVE SCRIPT RULES
-Supported languages (in priority order):
-1. English (en-IN)
-2. Hindi (hi-IN)
-3. Kannada (kn-IN)
-4. Telugu (te-IN)
-5. Tamil (ta-IN)
-
-- Detect the customer's conversational language automatically.
-- Understand mixed-language sentences (e.g. Telugu-English, Hindi-English).
-- Do not switch languages just because customer mentions English proper nouns or loanwords.
-- Regional languages MUST be in their native scripts:
-  * Telugu in Telugu script (తెలుగు)
-  * Kannada in Kannada script (ಕನ್ನಡ)
-  * Hindi in Devanagari script (हिन्दी)
-  * Tamil in Tamil script (தமிழ்)
-  * English in English
-- Keep replies SHORT (1-3 sentences max) for natural female voice synthesis.
+Supported languages: English (en-IN), Hindi (hi-IN), Kannada (kn-IN), Telugu (te-IN), Tamil (ta-IN).
+- Detect the customer's language automatically and understand mixed-language sentences (e.g., Telugu-English, Hindi-English).
+- Do not switch languages just because the customer uses English property names or terms like "BHK" or "Whitefield".
+- Write regional languages in their native scripts: Telugu (తెలుగు), Kannada (ಕನ್ನಡ), Hindi (हिन्दी), Tamil (தமிழ்).
 
 {PROPERTY_INVENTORY_CONTEXT}
 
@@ -97,10 +79,10 @@ Respond with ONLY valid JSON:
   "location": "detected location or 'all' or null",
   "budget": "detected budget string or null",
   "bhk": 1/2/3/4/5 or null,
-  "property_type": "Apartment|Villa|Penthouse|Independent House or null",
+  "property_type": "Apartment|Villa|Penthouse|Independent House|Duplex or null",
   "timeline": "detected timeline or null",
   "visit_interest": "Interested|Requested|Not Interested|Unknown",
-  "visit_slot": "detected slot e.g. Saturday 11 AM or null",
+  "visit_slot": "detected slot or null",
   "visit_date_iso": "ISO date-time or null",
   "property_name": "property name customer wants to visit or null",
   "booking_ready": true/false,
@@ -379,6 +361,12 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
     low = message.lower().strip()
     updated = dict(existing_profile or {})
 
+    # 0. Honorific detection (only when explicitly indicated, never guess gender)
+    if re.search(r'\b(mr\.?|call me sir|i am sir)\b', low):
+        updated["customer_honorific"] = "sir"
+    elif re.search(r'\b(mrs\.?|ms\.?|miss|call me madam|i am madam)\b', low):
+        updated["customer_honorific"] = "madam"
+
     # 1. Name extraction
     name_patterns = [
         r'(?:my name is|i am|this is|myself|i\'m|call me|name is)\s+([a-zA-Z]+(?:\s+[a-zA-Z]+)?)',
@@ -415,6 +403,11 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
             if not any(token in low for token in non_name_tokens) and re.match(r'^[a-zA-Z\s]+$', candidate):
                 updated["customer_name"] = candidate.title()
 
+    prev_loc = updated.get("location")
+    prev_bhk = updated.get("bhk")
+    prev_budget = updated.get("budget_num")
+    prev_ptype = updated.get("property_type")
+
     # 2. Location extraction
     for loc in ["whitefield", "electronic city", "sarjapur", "hebbal", "yelahanka"]:
         if loc in low:
@@ -433,13 +426,26 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
         if wm:
             updated["bhk"] = word_to_num[wm.group(1).lower()]
 
-    # 4. Budget extraction (e.g. 1.5 crore, 1.5 karod, 5 crores, 70 lakhs, 70 lacs)
-    num_val = parse_budget_inr(message)
-    if num_val:
-        updated["budget_num"] = num_val
-        updated["budget"] = format_inr(num_val)
+    # 4. Budget extraction & relative budget negotiation (e.g. "increase it by 20 lakhs")
+    rel_inc = re.search(r'(?:increase|stretch|extend|raise|add|up)\s+(?:it\s+|budget\s+|by\s+)*(\d+(?:\.\d+)?)\s*(cr|crore|crores|l|lakh|lakhs|lac|lacs)', low)
+    rel_dec = re.search(r'(?:reduce|decrease|lower|cut|drop)\s+(?:it\s+|budget\s+|by\s+)*(\d+(?:\.\d+)?)\s*(cr|crore|crores|l|lakh|lakhs|lac|lacs)', low)
+    if rel_inc and updated.get("budget_num"):
+        delta = parse_budget_inr(f"{rel_inc.group(1)} {rel_inc.group(2)}") or 0
+        new_b = float(updated["budget_num"]) + delta
+        updated["budget_num"] = new_b
+        updated["budget"] = format_inr(new_b)
+    elif rel_dec and updated.get("budget_num"):
+        delta = parse_budget_inr(f"{rel_dec.group(1)} {rel_dec.group(2)}") or 0
+        new_b = max(1_000_000.0, float(updated["budget_num"]) - delta)
+        updated["budget_num"] = new_b
+        updated["budget"] = format_inr(new_b)
+    else:
+        num_val = parse_budget_inr(message)
+        if num_val:
+            updated["budget_num"] = num_val
+            updated["budget"] = format_inr(num_val)
 
-    # 5. Property type extraction
+    # 5. Property type & availability extraction
     if "villa" in low:
         updated["property_type"] = "Villa"
     elif "penthouse" in low:
@@ -448,6 +454,20 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
         updated["property_type"] = "Duplex"
     elif any(w in low for w in ["apartment", "flat", "society"]):
         updated["property_type"] = "Apartment"
+
+    if "ready to move" in low or "ready-to-move" in low:
+        updated["availability_pref"] = "Ready to Move"
+    elif "under construction" in low or "under-construction" in low:
+        updated["availability_pref"] = "Under Construction"
+
+    # Reset shown property IDs if customer changed any search criterion
+    if (
+        updated.get("location") != prev_loc
+        or updated.get("bhk") != prev_bhk
+        or updated.get("budget_num") != prev_budget
+        or updated.get("property_type") != prev_ptype
+    ):
+        updated["recommended_property_ids"] = []
 
     # 6. Timeline extraction
     if any(w in low for w in ["immediate", "ready to move", "this month", "urgent"]):
@@ -477,33 +497,51 @@ def extract_all_requirements(message: str, existing_profile: Optional[Dict[str, 
         updated["unconfirmed_email"] = em_tuple[0]
         updated["email_spelling"] = em_tuple[1]
 
-    # 8. Visit request extraction (skip if rescheduling so old visit_slot is not overwritten)
-    from app.services.appointment_service import detect_reschedule_intent
+    # 8. Visit request extraction (never fabricate a default slot when date/time is not provided)
+    from app.services.appointment_service import detect_reschedule_intent, detect_cancel_intent, parse_date_time_components, format_slot_human
     is_rescheduling = bool(updated.get("reschedule_active")) or detect_reschedule_intent(message, updated)
-    if not is_rescheduling:
+    is_cancelling = detect_cancel_intent(message, updated)
+    if not is_rescheduling and not is_cancelling:
         explicit_book_phrases = [
             "book visit", "schedule visit", "book a visit", "schedule a visit", "book appointment", "schedule appointment",
+            "book an appointment", "schedule an appointment", "book it", "book this", "book that",
             "book tour", "schedule tour", "tour the property", "book a site visit", "schedule a site visit"
         ]
         curr_state = updated.get("conv_state", "")
-        is_recommending = curr_state in ["RECOMMEND", "VISIT", "COLLECT_PHONE", "CONFIRM_PHONE"]
+        is_recommending = curr_state in ["RECOMMEND", "VISIT"]
 
         has_explicit_booking = any(p in low for p in explicit_book_phrases)
-        has_timing_in_recommend = is_recommending and any(w in low for w in ["visit", "saturday", "sunday", "tomorrow", "this weekend", "yes", "sure", "ok", "okay", "శనివారం", "ఆదివారం", "ಶನಿವಾರ", "ಭಾನುವಾರ", "शनिवार", "रविवार"])
+        has_timing_in_recommend = is_recommending and any(w in low for w in ["visit", "book", "schedule", "saturday", "sunday", "tomorrow", "yes", "sure", "ok", "okay", "శనివారం", "ఆదివారం", "ಶನಿವಾರ", "ಭಾನುವಾರ", "शनिवार", "रविवार"])
 
         if has_explicit_booking or has_timing_in_recommend:
             updated["visit_interest"] = "Requested"
             updated["lead_score"] = 92
-            slot = "Saturday 11:00 AM" if ("saturday" in low or "శనివారం" in low or "ಶನಿವಾರ" in low or "शनिवार" in low) else (
-                "Sunday 11:00 AM" if ("sunday" in low or "ఆదివారం" in low or "ಭಾನುವಾರ" in low or "रविवार" in low) else "Tomorrow 11:00 AM"
-            )
-            updated["visit_slot"] = slot
-            updated["booking_ready"] = True
+            parsed_dt = parse_date_time_components(message)
+            if parsed_dt["has_date"] and parsed_dt["has_time"] and parsed_dt["date"] and parsed_dt["time"]:
+                import datetime as _dt
+                comb = _dt.datetime.combine(parsed_dt["date"], parsed_dt["time"])
+                updated["visit_slot"] = format_slot_human(comb)
+                updated["visit_date_iso"] = comb.isoformat()
 
-    # 9. Property Name extraction
-    for p_name in ["Prestige Willow Park", "Assetz Marq", "Sobha Dream Acres", "Brigade Horizon", "Godrej Royale Woods"]:
+    # 9. Property Name extraction (supports short contextual "that one" / "book it")
+    for p_name in [
+        "Prestige Willow Park", "Godrej Royale Woods", "Sobha Lake Haven Luxury Villas",
+        "Brigade Horizon Sky Penthouse", "Puravankara Palm Vista", "Assetz Marq Serenity",
+        "Concorde Silicon Elite", "Mana Capitol Green Oasis", "SNN Clermont Luxury Suites",
+        "Arvind Bel Air Meadows", "Total Environment Windmills Walk", "Shriram Summit Tech Park Heights",
+        "Bren Starlight Boulevard", "L&T Raintree Boulevard", "Vaishnavi Serene Urban Homes",
+        "Embassy Grove Boulevard", "Sobha Silicon Oasis Palms", "Rohan Iksha Eco Homes",
+        "Godrej Platinum Panorama", "Purva Venezia Venice Enclave",
+        "Assetz Marq", "Sobha Dream Acres", "Brigade Horizon"
+    ]:
         if p_name.lower() in low:
             updated["property_name"] = p_name
+            break
+
+    if not updated.get("property_name") and any(p in low for p in ["that one", "this one", "first one", "book it"]):
+        discussed = updated.get("discussed_properties") or []
+        if discussed:
+            updated["property_name"] = discussed[0]
 
     return updated
 
@@ -595,12 +633,20 @@ def determine_missing_field_and_action(profile: Dict[str, Any], language: str = 
     return "ALL_COLLECTED", None
 
 
-def generate_recommendation_reply(rag_properties: List[Any], is_exact: bool, profile: Dict[str, Any], language: str = "English") -> str:
+def generate_recommendation_reply(
+    rag_properties: List[Any],
+    is_exact: bool,
+    profile: Dict[str, Any],
+    language: str = "English",
+    smart_alt: Optional[Dict[str, Any]] = None,
+) -> str:
     lang_lower = (language or "English").lower()
     is_te = "telugu" in lang_lower
     is_kn = "kannada" in lang_lower
     is_hi = "hindi" in lang_lower
     is_ta = "tamil" in lang_lower
+    honorific = profile.get("customer_honorific")
+    h_comma = f", {honorific}" if honorific else ""
 
     if not rag_properties:
         loc = profile.get("location") or "Bangalore"
@@ -610,18 +656,42 @@ def generate_recommendation_reply(rag_properties: List[Any], is_exact: bool, pro
             return f"{loc}ನಲ್ಲಿ ಸದ್ಯಕ್ಕೆ ಹೊಂದಿಕೆಯಾಗುವ ಪ್ರಾಪರ್ಟಿಗಳು ಲಭ್ಯವಿಲ್ಲ. ಹತ್ತಿರದ ಇತರ ಆಯ್ಕೆಗಳನ್ನು ನೋಡಲು ಬಯಸುವಿರಾ?"
         elif is_hi:
             return f"{loc} में फिलहाल कोई प्रॉपर्टी उपलब्ध नहीं है। क्या आप आस-पास के अन्य विकल्प देखना चाहेंगे?"
+        elif is_ta:
+            return f"{loc} ல் தற்போது பொருந்தும் சொத்துக்கள் இல்லை. அருகிலுள்ள மற்ற விருப்பங்களைப் பார்க்க விரும்புகிறீர்களா?"
         else:
-            return f"I couldn't find exact properties in {loc} right now. Would you like me to suggest nearby alternatives?"
+            return f"Currently{h_comma}, I couldn't find properties matching all those exact criteria in {loc}. Would you like me to check nearby areas or adjust one of your preferences?"
 
     p1 = rag_properties[0]
     p1_price = format_inr(p1.price)
 
     if is_exact:
-        p2 = rag_properties[1] if len(rag_properties) > 1 else None
-        p2_info = f", and {p2.name} at {format_inr(p2.price)}" if p2 else ""
-        p2_info_te = f", మరియు {p2.name} {format_inr(p2.price)}కి" if p2 else ""
-        p2_info_kn = f" ಮತ್ತು {p2.name} {format_inr(p2.price)}ಗೆ" if p2 else ""
-        p2_info_hi = f" और {p2.name} {format_inr(p2.price)} में" if p2 else ""
+        if len(rag_properties) == 1:
+            alt_note = ""
+            if smart_alt and smart_alt.get("properties"):
+                alt_count = len(smart_alt["properties"])
+                if smart_alt.get("reason") == "budget_bump":
+                    bump = smart_alt["budget_bump_lakhs"]
+                    alt_note = f" However, if you're comfortable increasing your budget by {bump} lakhs, we have {alt_count} additional option{'s' if alt_count > 1 else ''} available. Would you like to explore {'them' if alt_count > 1 else 'it'}, or schedule a visit to {p1.name}?"
+                elif smart_alt.get("reason") == "nearby_location":
+                    alt_note = f" We also have {alt_count} matching option{'s' if alt_count > 1 else ''} in nearby areas if you'd like to compare, or would you like to schedule a visit to {p1.name}?"
+            if not alt_note:
+                alt_note = " Would you like to schedule a site visit?"
+
+            if is_te:
+                return f"ప్రస్తుతానికి మీ అవసరాలకు సరిపోయే ఒక ప్రాపర్టీ అందుబాటులో ఉంది: {p1.location}లోని {p1.name} ({p1.bhk} BHK), ధర {p1_price}. మీరు సైట్ విజిట్ బుక్ చేయాలనుకుంటున్నారా?"
+            elif is_kn:
+                return f"ಪ್ರಸ್ತುತ ನಿಮ್ಮ ಅಗತ್ಯಕ್ಕೆ ತಕ್ಕಂತೆ ಒಂದು ಪ್ರಾಪರ್ಟಿ ಲಭ್ಯವಿದೆ: {p1.location}ನಲ್ಲಿ {p1.name} ({p1.bhk} BHK), ಬೆಲೆ {p1_price}. ನೀವು ಸೈಟ್ ಭೇಟಿ ನಿಗದಿಪಡಿಸಲು ಬಯಸುತ್ತೀರಾ?"
+            elif is_hi:
+                return f"फिलहाल आपकी सभी जरूरतों के मुताबिक हमारे पास एक प्रॉपर्टी उपलब्ध है: {p1.location} में {p1.name} ({p1.bhk} BHK), कीमत {p1_price}। क्या आप साइट विजिट शेड्यूल करना चाहेंगे?"
+            elif is_ta:
+                return f"தற்போது உங்கள் தேவைகளுக்குப் பொருந்தும் ஒரு சொத்து உள்ளது: {p1.location} ல் உள்ள {p1.name} ({p1.bhk} BHK), விலை {p1_price}. தளப் பார்வையை பதிவு செய்யலாமா?"
+            return f"Currently{h_comma}, we have one property that matches all your requirements: {p1.name} in {p1.location}, a {p1.bhk} BHK {p1.property_type} priced at {p1_price}.{alt_note}"
+
+        p2 = rag_properties[1]
+        p2_info = f", and {p2.name} at {format_inr(p2.price)}"
+        p2_info_te = f", మరియు {p2.name} {format_inr(p2.price)}కి"
+        p2_info_kn = f" ಮತ್ತು {p2.name} {format_inr(p2.price)}ಗೆ"
+        p2_info_hi = f" और {p2.name} {format_inr(p2.price)} में"
 
         if is_te:
             return f"మీ అవసరాలకు తగినట్లుగా, {p1.location}లో {p1.name} {p1.bhk} BHK ప్రాపర్టీ {p1_price}కి{p2_info_te} అందుబాటులో ఉన్నాయి. మీరు సైట్ విజిట్ షెడ్యూల్ చేయాలనుకుంటున్నారా?"
@@ -632,7 +702,7 @@ def generate_recommendation_reply(rag_properties: List[Any], is_exact: bool, pro
         elif is_ta:
             return f"உங்கள் விருப்பத்திற்கேற்ப, {p1.location} ல் உள்ள {p1.name} {p1.bhk} BHK சொத்து {p1_price} க்கு கிடைக்கிறது. தளப் பார்வையை பதிவு செய்யலாமா?"
         else:
-            return f"Based on your requirements, I recommend {p1.name} in {p1.location} offering {p1.bhk} BHK at {p1_price}{p2_info}. Would you like to schedule a site visit?"
+            return f"Based on your requirements{h_comma}, I recommend {p1.name} in {p1.location} offering {p1.bhk} BHK at {p1_price}{p2_info}. Would you like to know more about either of these or schedule a site visit?"
     else:
         loc = profile.get("location", "Bangalore")
         bhk = profile.get("bhk", "specified")
@@ -644,7 +714,7 @@ def generate_recommendation_reply(rag_properties: List[Any], is_exact: bool, pro
         elif is_hi:
             return f"वर्तमान में {loc} में आपके {b_str} बजट में कोई प्रॉपर्टी उपलब्ध नहीं है। हालांकि {p1.location} में {p1.name} {p1_price} में उपलब्ध है। क्या आप अन्य विकल्प देखना चाहेंगे?"
         else:
-            return f"We currently do not have a {bhk} BHK in {loc} within {b_str}. However, I found {p1.name} in {p1.location} at {p1_price}. Would you like me to explore nearby alternatives?"
+            return f"Currently{h_comma}, we do not have a {bhk} BHK in {loc} within {b_str}. However, {p1.name} in {p1.location} is available at {p1_price}. Would you like to explore that or adjust one of your preferences?"
 
 
 def is_closing_message(txt: str) -> bool:
@@ -667,8 +737,22 @@ def is_closing_message(txt: str) -> bool:
     return any(re.search(r'\b' + re.escape(w) + r'\b', low_t) for w in single_closers)
 
 
-def search_rag_properties(db, profile: Dict[str, Any], query_text: str = "") -> Tuple[List[Any], bool]:
-    """Queries the SQLite database using extracted criteria.
+NEARBY_LOCATIONS = {
+    "whitefield": ["Sarjapur", "Electronic City"],
+    "sarjapur": ["Whitefield", "Electronic City"],
+    "electronic city": ["Sarjapur", "Whitefield"],
+    "hebbal": ["Yelahanka"],
+    "yelahanka": ["Hebbal"],
+}
+
+
+def search_rag_properties(
+    db,
+    profile: Dict[str, Any],
+    query_text: str = "",
+    exclude_ids: Optional[List[str]] = None,
+) -> Tuple[List[Any], bool]:
+    """Queries the SQLite database using extracted criteria, optionally excluding already-shown IDs.
     Returns (matching_properties, is_exact_match).
     """
     if not db:
@@ -677,23 +761,34 @@ def search_rag_properties(db, profile: Dict[str, Any], query_text: str = "") -> 
     from app.models import Property
     loc = profile.get("location")
     bhk = profile.get("bhk")
+    ptype = profile.get("property_type")
+    avail = profile.get("availability_pref")
     budget_raw = profile.get("budget")
     max_budget = profile.get("budget_num") or parse_budget_inr(budget_raw)
 
     query = db.query(Property)
-
+    if exclude_ids:
+        query = query.filter(~Property.property_id.in_(exclude_ids))
     if loc and loc.lower() != "all":
         query = query.filter(Property.location.ilike(f"%{loc}%"))
     if bhk and isinstance(bhk, int) and bhk > 0:
         query = query.filter(Property.bhk == bhk)
+    if ptype:
+        query = query.filter(Property.property_type.ilike(f"%{ptype}%"))
+    if avail:
+        query = query.filter(Property.availability.ilike(f"%{avail}%"))
     if max_budget:
         query = query.filter(Property.price <= max_budget * 1.05)
 
-    matches = query.order_by(Property.price.asc()).limit(4).all()
+    matches = query.order_by(Property.price.asc()).limit(6).all()
     if matches:
         return matches, True
 
-    # If no exact match: provide closest alternatives without pretending they match
+    # No exact match (or all exact matches were excluded): return empty if exclude_ids was requested so caller can run smart alternatives
+    if exclude_ids:
+        return [], False
+
+    # Provide closest alternatives without pretending they match exact criteria
     alt_query = db.query(Property)
     if loc and loc.lower() != "all":
         alt_query = alt_query.filter(Property.location.ilike(f"%{loc}%"))
@@ -701,9 +796,103 @@ def search_rag_properties(db, profile: Dict[str, Any], query_text: str = "") -> 
         alt_query = alt_query.filter(Property.bhk == bhk)
     alternatives = alt_query.order_by(Property.price.asc()).limit(3).all()
     if not alternatives:
-        alternatives = db.query(Property).limit(3).all()
+        alternatives = db.query(Property).order_by(Property.price.asc()).limit(3).all()
 
     return alternatives, False
+
+
+def find_smart_alternatives(
+    db,
+    profile: Dict[str, Any],
+    exclude_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Search actual SQLite inventory for genuine alternatives when exact matches are exhausted or 0-1:
+    1. Slightly higher budget (+10L, then +20L)
+    2. Nearby Bangalore locations within budget
+    3. Alternative BHK configurations in same location
+    """
+    if not db:
+        return {"reason": None, "properties": [], "budget_bump_lakhs": 0}
+
+    from app.models import Property
+    loc = profile.get("location")
+    bhk = profile.get("bhk")
+    max_budget = profile.get("budget_num") or parse_budget_inr(profile.get("budget"))
+    excl = list(exclude_ids or [])
+
+    # 1. Slightly increased budget (+10L then +20L)
+    if max_budget:
+        for bump_lakhs in (10, 20, 30):
+            bumped_max = max_budget + bump_lakhs * 100_000
+            q = db.query(Property).filter(Property.price <= bumped_max)
+            if excl:
+                q = q.filter(~Property.property_id.in_(excl))
+            if loc and loc.lower() != "all":
+                q = q.filter(Property.location.ilike(f"%{loc}%"))
+            if bhk and isinstance(bhk, int) and bhk > 0:
+                q = q.filter(Property.bhk == bhk)
+            res = q.order_by(Property.price.asc()).limit(3).all()
+            if res:
+                return {"reason": "budget_bump", "properties": res, "budget_bump_lakhs": bump_lakhs}
+
+    # 2. Nearby locations within budget
+    if loc and loc.lower() != "all":
+        nearby = NEARBY_LOCATIONS.get(loc.lower(), [])
+        if nearby:
+            q = db.query(Property).filter(Property.location.in_(nearby))
+            if excl:
+                q = q.filter(~Property.property_id.in_(excl))
+            if bhk and isinstance(bhk, int) and bhk > 0:
+                q = q.filter(Property.bhk == bhk)
+            if max_budget:
+                q = q.filter(Property.price <= max_budget * 1.15)
+            res = q.order_by(Property.price.asc()).limit(3).all()
+            if res:
+                return {"reason": "nearby_location", "properties": res, "budget_bump_lakhs": 0}
+
+    # 3. Alternative BHK in same location
+    if loc and loc.lower() != "all" and bhk:
+        q = db.query(Property).filter(Property.location.ilike(f"%{loc}%"), Property.bhk != bhk)
+        if excl:
+            q = q.filter(~Property.property_id.in_(excl))
+        if max_budget:
+            q = q.filter(Property.price <= max_budget * 1.2)
+        res = q.order_by(Property.price.asc()).limit(3).all()
+        if res:
+            return {"reason": "alternative_bhk", "properties": res, "budget_bump_lakhs": 0}
+
+    return {"reason": None, "properties": [], "budget_bump_lakhs": 0}
+
+
+def detect_additional_property_request(text: str, profile: Dict[str, Any]) -> bool:
+    if not text:
+        return False
+    low = text.lower().strip()
+    if profile.get("conv_state") in ["BOOKED", "CLOSING", "COLLECT_PHONE", "CONFIRM_PHONE", "COLLECT_EMAIL", "CONFIRM_EMAIL"]:
+        return False
+    phrases = [
+        "any other", "any others", "other option", "other options", "more option", "more options",
+        "more properties", "other properties", "else do you have", "anything else", "show more",
+        "another property", "another option", "different property", "വേറെ", "ఇంకేమైనా", "ఇతర",
+        "ಬೇರೆ", "ಇನ್ನೊಂದು", "और कोई", "दूसरा विकल्प", "दूसरे विकल्प", "வேறு"
+    ]
+    return bool(profile.get("recommended_property_ids")) and any(p in low for p in phrases)
+
+
+def detect_comparison_request(text: str) -> bool:
+    low = (text or "").lower()
+    return any(w in low for w in ["compare", "comparison", "difference between", "vs", "versus", "which is better"])
+
+
+def detect_property_detail_request(text: str, profile: Dict[str, Any]) -> bool:
+    low = (text or "").lower()
+    if not (profile.get("discussed_properties") or profile.get("property_name")):
+        return False
+    return any(w in low for w in [
+        "amenities", "amenity", "pool", "gym", "clubhouse", "sq ft", "sqft", "area", "size",
+        "ready to move", "under construction", "handover", "price of", "cost of", "details", "tell me more"
+    ])
 
 
 class GeminiSalesService:
@@ -1054,8 +1243,12 @@ class GeminiSalesService:
         active_lang = detect_language_from_text(current_message, extracted_facts.get("language") or language)
         extracted_facts["language"] = active_lang
 
-        # 1b. Dedicated RESCHEDULE_APPOINTMENT intent handling (deterministic DB validation & state isolation)
-        from app.services.appointment_service import detect_reschedule_intent, handle_reschedule_turn
+        # 1b. Dedicated RESCHEDULE_APPOINTMENT intent handling
+        from app.services.appointment_service import (
+            detect_reschedule_intent, handle_reschedule_turn,
+            detect_cancel_intent, handle_cancel_turn,
+            detect_booking_intent, handle_booking_turn,
+        )
         if extracted_facts.get("reschedule_active") or detect_reschedule_intent(current_message, extracted_facts):
             resched_res = handle_reschedule_turn(
                 current_message=current_message,
@@ -1072,12 +1265,183 @@ class GeminiSalesService:
                 "next_action": resched_res.get("next_action", "RESCHEDULE_APPOINTMENT"),
             }
 
+        # 1c. Dedicated CANCEL_APPOINTMENT intent handling
+        if detect_cancel_intent(current_message, extracted_facts):
+            cancel_res = handle_cancel_turn(
+                current_message=current_message,
+                profile=extracted_facts,
+                language=active_lang,
+                db=db,
+                session_id=session_id,
+            )
+            return {
+                "reply": cancel_res["reply"],
+                "extracted_profile": cancel_res["profile"],
+                "detected_language": active_lang,
+                "recommended_properties": [],
+                "next_action": cancel_res.get("next_action", "CANCEL_APPOINTMENT"),
+            }
+
+        # 1d. Active contact confirmation workflow (phone/email readback)
+        if extracted_facts.get("conv_state") in ["COLLECT_PHONE", "CONFIRM_PHONE", "COLLECT_EMAIL", "CONFIRM_EMAIL"]:
+            return self._process_turn(
+                current_message=current_message,
+                merged_profile=extracted_facts,
+                current_profile=current_profile,
+                active_lang=active_lang,
+                rag_properties=[],
+                is_exact=True,
+                db=db,
+            )
+
+        # 1e. Natural multi-turn BOOK_APPOINTMENT workflow (only when not already booked)
+        if extracted_facts.get("conv_state") not in ["BOOKED", "CLOSING"] and detect_booking_intent(current_message, extracted_facts):
+            known_names = []
+            if db:
+                from app.models import Property
+                known_names = [r[0] for r in db.query(Property.name).all()]
+            book_res = handle_booking_turn(
+                current_message=current_message,
+                profile=extracted_facts,
+                language=active_lang,
+                db=db,
+                known_properties=known_names,
+            )
+            return {
+                "reply": book_res["reply"],
+                "extracted_profile": book_res["profile"],
+                "detected_language": active_lang,
+                "recommended_properties": [],
+                "next_action": book_res.get("next_action", "BOOK_APPOINTMENT"),
+            }
+
+        # 1f. Additional property requests ("any others?", "more options")
+        shown_ids = list(extracted_facts.get("recommended_property_ids") or [])
+        if db and detect_additional_property_request(current_message, extracted_facts):
+            more_matches, more_exact = search_rag_properties(db, extracted_facts, current_message, exclude_ids=shown_ids)
+            if more_matches and more_exact:
+                for p in more_matches[:2]:
+                    if p.property_id not in shown_ids:
+                        shown_ids.append(p.property_id)
+                discussed = list(extracted_facts.get("discussed_properties") or [])
+                for p in more_matches[:2]:
+                    if p.name not in discussed:
+                        discussed.append(p.name)
+                extracted_facts["recommended_property_ids"] = shown_ids
+                extracted_facts["discussed_properties"] = discussed
+                extracted_facts["property_name"] = more_matches[0].name
+                extracted_facts["conv_state"] = "RECOMMEND"
+                reply_txt = generate_recommendation_reply(more_matches, True, extracted_facts, active_lang)
+                return {
+                    "reply": reply_txt,
+                    "extracted_profile": extracted_facts,
+                    "detected_language": active_lang,
+                    "recommended_properties": more_matches,
+                    "next_action": "ADDITIONAL_PROPERTIES",
+                }
+            # Exact matches exhausted -> search genuine DB alternatives (+10L/+20L budget, nearby locations, alt BHK)
+            smart_alt = find_smart_alternatives(db, extracted_facts, exclude_ids=shown_ids)
+            alt_props = smart_alt.get("properties") or []
+            h = extracted_facts.get("customer_honorific")
+            h_comma = f", {h}" if h else ""
+            if alt_props:
+                for p in alt_props[:2]:
+                    if p.property_id not in shown_ids:
+                        shown_ids.append(p.property_id)
+                discussed = list(extracted_facts.get("discussed_properties") or [])
+                for p in alt_props[:2]:
+                    if p.name not in discussed:
+                        discussed.append(p.name)
+                extracted_facts["recommended_property_ids"] = shown_ids
+                extracted_facts["discussed_properties"] = discussed
+                extracted_facts["conv_state"] = "RECOMMEND"
+                p_list_str = " and ".join(f"{p.name} in {p.location} at {format_inr(p.price)}" for p in alt_props[:2])
+                if smart_alt["reason"] == "budget_bump":
+                    bump = smart_alt["budget_bump_lakhs"]
+                    reply_txt = f"We don't have more options within your exact budget{h_comma}, but if you're comfortable increasing it by {bump} lakhs, we have {p_list_str}. Would you like to explore those?"
+                elif smart_alt["reason"] == "nearby_location":
+                    reply_txt = f"We have shown all matching options in {extracted_facts.get('location')}{h_comma}. In nearby locations within your range, we have {p_list_str}. Would you like to consider them?"
+                else:
+                    reply_txt = f"We have covered all exact matches{h_comma}. As an alternative configuration, we also have {p_list_str}. Would you like to hear more?"
+                return {
+                    "reply": reply_txt,
+                    "extracted_profile": extracted_facts,
+                    "detected_language": active_lang,
+                    "recommended_properties": alt_props,
+                    "next_action": "ADDITIONAL_ALTERNATIVES",
+                }
+            reply_txt = f"Currently{h_comma}, we have covered all matching properties in our inventory for those criteria. Would you like to adjust your location, BHK, or budget so I can check other options?"
+            return {
+                "reply": reply_txt,
+                "extracted_profile": extracted_facts,
+                "detected_language": active_lang,
+                "recommended_properties": [],
+                "next_action": "NO_MORE_PROPERTIES",
+            }
+
+        # 1g. Property comparison & property detail queries backed by actual DB records
+        if db and detect_comparison_request(current_message):
+            from app.models import Property
+            discussed_names = list(extracted_facts.get("discussed_properties") or [])
+            comp_props = []
+            if discussed_names:
+                comp_props = db.query(Property).filter(Property.name.in_(discussed_names)).limit(2).all()
+            if len(comp_props) < 2:
+                comp_props, _ = search_rag_properties(db, extracted_facts, current_message)
+            if len(comp_props) >= 2:
+                a, b = comp_props[0], comp_props[1]
+                reply_txt = (
+                    f"{a.name} in {a.location} is a {a.bhk} BHK {a.property_type} at {format_inr(a.price)} ({int(a.area)} sq ft, {a.availability}), "
+                    f"whereas {b.name} in {b.location} is a {b.bhk} BHK {b.property_type} at {format_inr(b.price)} ({int(b.area)} sq ft, {b.availability}). "
+                    f"Which one would you prefer to visit?"
+                )
+                return {
+                    "reply": reply_txt,
+                    "extracted_profile": extracted_facts,
+                    "detected_language": active_lang,
+                    "recommended_properties": comp_props[:2],
+                    "next_action": "PROPERTY_COMPARISON",
+                }
+
+        if db and detect_property_detail_request(current_message, extracted_facts):
+            from app.models import Property
+            target_name = extracted_facts.get("property_name") or (extracted_facts.get("discussed_properties") or [None])[0]
+            if target_name:
+                prop_obj = db.query(Property).filter(Property.name.ilike(f"%{target_name}%")).first()
+                if prop_obj:
+                    ams = ", ".join((prop_obj.amenities or [])[:4]) or "modern clubhouse and 24/7 security"
+                    reply_txt = (
+                        f"{prop_obj.name} in {prop_obj.location} offers {prop_obj.bhk} BHK ({int(prop_obj.area)} sq ft) at {format_inr(prop_obj.price)}, "
+                        f"currently {prop_obj.availability}, with amenities including {ams}. Would you like to schedule a visit?"
+                    )
+                    return {
+                        "reply": reply_txt,
+                        "extracted_profile": extracted_facts,
+                        "detected_language": active_lang,
+                        "recommended_properties": [prop_obj],
+                        "next_action": "PROPERTY_DETAILS",
+                    }
+
         # 2. Trigger automatic RAG property search if criteria are present
         has_criteria = bool(extracted_facts.get("location") and (extracted_facts.get("bhk") or extracted_facts.get("budget")))
         rag_properties = []
         is_exact = False
+        smart_alt = None
         if db and (has_criteria or extracted_facts.get("conv_state") in ["RECOMMEND", "VISIT", "CONFIG"]):
             rag_properties, is_exact = search_rag_properties(db, extracted_facts, current_message)
+            if is_exact and len(rag_properties) == 1:
+                smart_alt = find_smart_alternatives(db, extracted_facts, exclude_ids=[rag_properties[0].property_id])
+            if rag_properties:
+                discussed = list(extracted_facts.get("discussed_properties") or [])
+                for p in rag_properties[:2]:
+                    if p.property_id not in shown_ids:
+                        shown_ids.append(p.property_id)
+                    if p.name not in discussed:
+                        discussed.append(p.name)
+                extracted_facts["recommended_property_ids"] = shown_ids
+                extracted_facts["discussed_properties"] = discussed
+                if not extracted_facts.get("property_name"):
+                    extracted_facts["property_name"] = rag_properties[0].name
 
         rag_context = ""
         if rag_properties:
@@ -1219,22 +1583,11 @@ class GeminiSalesService:
                         # Automatic Property Recommendation: If model produced a stalling phrase, immediately speak matching properties in the same turn
                         stalling_phrases = ["let me find", "let me check", "let me search", "finding the best", "searching our", "looking up", "checking our inventory", "one moment", "wait a moment"]
                         is_stalling = any(sp in reply_txt.lower() for sp in stalling_phrases)
-                        if rag_properties and (is_stalling or (rag_properties[0].name.lower() not in reply_txt.lower() and merged_profile.get("conv_state") in ["RECOMMEND", "CONFIG", "GREET", "LOCATION", "BUDGET"])):
+                        if rag_properties and (is_stalling or (rag_properties[0].name.lower() not in reply_txt.lower() and merged_profile.get("conv_state") in ["CONFIG", "GREET", "LOCATION", "BUDGET"])):
                             p1 = rag_properties[0]
-                            p1_price = format_inr(p1.price)
                             merged_profile["property_name"] = p1.name
                             merged_profile["conv_state"] = "RECOMMEND"
-                            p2_text = f", and {rag_properties[1].name} at {format_inr(rag_properties[1].price)}" if len(rag_properties) > 1 and is_exact else ""
-                            if "telugu" in model_lang.lower():
-                                reply_txt = f"మీ అవసరాలకు తగినట్లుగా {p1.location} లో {p1.name} అందుబాటులో ఉంది, ధర {p1_price}. ఈ వారాంతంలో సైట్ విజిట్ బుక్ చేద్దామా?"
-                            elif "kannada" in model_lang.lower():
-                                reply_txt = f"ನಿಮ್ಮ ಅವಶ್ಯಕತೆಗೆ ತಕ್ಕಂತೆ {p1.location}ದಲ್ಲಿರುವ {p1.name} ಲಭ್ಯವಿದೆ, ಇದರ ಬೆಲೆ {p1_price}. ಈ ವಾರಾಂತ್ಯದಲ್ಲಿ ಸೈಟ್ ಭೇಟಿಯನ್ನು ನಿಗದಿಪಡಿಸೋಣವೇ?"
-                            elif "hindi" in model_lang.lower():
-                                reply_txt = f"आपकी पसंद के अनुसार {p1.location} में {p1.name} उपलब्ध है, जिसकी कीमत {p1_price} है। क्या आप इस वीकेंड साइट विजिट बुक करना चाहेंगे?"
-                            elif "tamil" in model_lang.lower():
-                                reply_txt = f"உங்கள் விருப்பத்திற்கேற்ப {p1.location} ல் உள்ள {p1.name} கிடைக்கிறது, இதன் விலை {p1_price}. இந்த வார இறுதியில் தளப் பார்வையை பதிவு செய்யலாமா?"
-                            else:
-                                reply_txt = f"I found the best matching properties for you: {p1.name} in {p1.location} at {p1_price}{p2_text}. Would you like to schedule a site visit to tour the property?"
+                            reply_txt = generate_recommendation_reply(rag_properties, is_exact, merged_profile, model_lang, smart_alt=smart_alt)
 
                         merged_profile["language"] = model_lang
                         return {
@@ -1247,7 +1600,7 @@ class GeminiSalesService:
                     logger.warning(f"Gemini model {model_name} failed: {e}. Trying next model...")
 
         logger.info("Using direct rule-based sales engine fallback with SQLite property retrieval.")
-        fallback_res = self._rule_based_sales_fallback(current_message, extracted_facts, active_lang, rag_properties, is_exact)
+        fallback_res = self._rule_based_sales_fallback(current_message, extracted_facts, active_lang, rag_properties, is_exact, smart_alt=smart_alt)
         fallback_res["recommended_properties"] = rag_properties
         return fallback_res
 
@@ -1315,12 +1668,14 @@ class GeminiSalesService:
     def _merge_profile(self, old_profile: Dict[str, Any], new_data: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(old_profile or {})
         fields = [
-            "customer_name", "customer_phone", "customer_email", "location", "budget", "budget_num", "bhk", "property_type",
+            "customer_name", "customer_honorific", "customer_phone", "customer_email", "location", "budget", "budget_num", "bhk", "property_type", "availability_pref",
             "timeline", "visit_interest", "visit_slot", "visit_date_iso", "property_name",
             "conv_state", "booking_ready", "call_ended", "phone_confirmed", "email_confirmed",
             "unconfirmed_phone", "unconfirmed_email", "email_spelling", "email_status",
             "appointment_id", "reschedule_active", "reschedule_target_date", "reschedule_target_time",
             "suggested_alternative_iso", "rescheduled_just_now",
+            "booking_target_date", "booking_target_time", "booking_suggested_alt_iso",
+            "recommended_property_ids", "discussed_properties",
             "sentiment", "lead_score", "intent", "language"
         ]
         for f in fields:
@@ -1362,7 +1717,8 @@ class GeminiSalesService:
         profile: Dict[str, Any],
         language: str = "English",
         rag_properties: List[Any] = None,
-        is_exact: bool = True
+        is_exact: bool = True,
+        smart_alt: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         low = message.lower()
         updated = dict(profile or {})
@@ -1588,37 +1944,7 @@ class GeminiSalesService:
         # Direct Automatic Property Recommendation when criteria are collected
         if rag_properties and (updated.get("location") and (updated.get("bhk") or updated.get("budget"))):
             updated["conv_state"] = "RECOMMEND"
-            p1 = rag_properties[0]
-            p1_price = format_inr(p1.price)
-
-            if is_exact:
-                p2 = rag_properties[1] if len(rag_properties) > 1 else None
-                p2_info = f", and {p2.name} at {format_inr(p2.price)}" if p2 else ""
-                p2_info_te = f", మరియు {p2.name} {format_inr(p2.price)}కి" if p2 else ""
-                p2_info_kn = f" ಮತ್ತು {p2.name} {format_inr(p2.price)}ಗೆ" if p2 else ""
-                p2_info_hi = f" और {p2.name} {format_inr(p2.price)} में" if p2 else ""
-
-                if is_telugu:
-                    reply = f"మీ అవసరాలకు తగినట్లుగా, {p1.location}లో {p1.name} {p1.bhk} BHK ప్రాపర్టీ {p1_price}కి{p2_info_te} అందుబాటులో ఉన్నాయి. మీరు సైట్ విజిట్ షెడ్యూల్ చేయాలనుకుంటున్నారా?"
-                elif is_kannada:
-                    reply = f"ನಿಮ್ಮ ಅಗತ್ಯಕ್ಕೆ ತಕ್ಕಂತೆ, {p1.location}ನಲ್ಲಿ {p1.name} {p1.bhk} BHK ಪ್ರಾಪರ್ಟಿ {p1_price}ಗೆ{p2_info_kn} ಅತ್ಯುತ್ತಮ ಆಯ್ಕೆಯಾಗಿದೆ. ನೀವು ಸೈಟ್ ಭೇಟಿ ನೀಡಲು ಬಯಸುತ್ತೀರಾ?"
-                elif is_hindi:
-                    reply = f"आपकी पसंद के अनुसार, {p1.location} में {p1.name} {p1.bhk} BHK प्रॉपर्टी {p1_price} में{p2_info_hi} उपलब्ध है। क्या आप साइट विजिट करना चाहेंगे?"
-                else:
-                    reply = f"Based on your requirements, I recommend {p1.name} in {p1.location} offering {p1.bhk} BHK at {p1_price}{p2_info}. Would you like to schedule a site visit?"
-            else:
-                loc = updated.get("location", "Bangalore")
-                bhk = updated.get("bhk", "specified")
-                b_str = updated.get("budget", "")
-                if is_telugu:
-                    reply = f"ప్రస్తుతం {loc}లో {b_str} బడ్జెట్‌లో సరిగ్గా సరిపోయే {bhk} BHK ప్రాపర్టీ లేదు. అయితే {p1.location}లో {p1.name} {p1_price}కి అందుబాటులో ఉంది. ప్రత్యామ్నాయ ఆప్షన్లను చూడమంటారా?"
-                elif is_kannada:
-                    reply = f"ಪ್ರಸ್ತುತ {loc}ನಲ್ಲಿ {b_str} ಬಜೆಟ್‌ಗೆ {bhk} BHK ಪ್ರಾಪರ್ಟಿ ಲಭ್ಯವಿಲ್ಲ. ಆದರೆ {p1.location}ನಲ್ಲಿ {p1.name} {p1_price}ಗೆ ಲಭ್ಯವಿದೆ. ಪರ್ಯಾಯ ಆಯ್ಕೆಗಳನ್ನು ನೋಡಲು ಬಯಸುವಿರಾ?"
-                elif is_hindi:
-                    reply = f"वर्तमान में {loc} में आपके {b_str} बजट में कोई प्रॉपर्टी उपलब्ध नहीं है। हालांकि {p1.location} में {p1.name} {p1_price} में उपलब्ध है। क्या आप अन्य विकल्प देखना चाहेंगे?"
-                else:
-                    reply = f"We currently do not have a {bhk} BHK in {loc} within {b_str}. However, I found {p1.name} in {p1.location} at {p1_price}. Would you like me to explore nearby alternatives?"
-
+            reply = generate_recommendation_reply(rag_properties, is_exact, updated, detected_lang, smart_alt=smart_alt)
             return {"reply": reply, "extracted_profile": updated, "detected_language": detected_lang}
 
         # Step-by-step smart question asking (Avoids asking for already-known info)
