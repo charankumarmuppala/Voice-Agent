@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     COMPANY_EMAIL: str = "sales@dreamspacerealty.com"
     COMPANY_ADDRESS: str = "Level 4, UB City, Vittal Mallya Road, Bangalore - 560001"
 
+    # Admin Authentication
+    ADMIN_USERNAME: str = "admin"
+    ADMIN_PASSWORD: str = "DreamSpace@2026"
+    ADMIN_SECRET_KEY: str = ""
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]

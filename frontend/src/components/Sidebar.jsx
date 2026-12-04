@@ -6,23 +6,25 @@ import {
   Users,
   CalendarCheck,
   History,
+  BarChart3,
   Settings as SettingsIcon,
+  LogOut,
   ChevronLeft,
   ChevronRight,
   Sparkles,
-  PhoneCall,
   Sun,
   Moon
 } from 'lucide-react';
 
-export default function Sidebar({ activeTab, setActiveTab, collapsed, setCollapsed, darkMode, setDarkMode }) {
+export default function Sidebar({ activeTab, setActiveTab, collapsed, setCollapsed, darkMode, setDarkMode, onLogout }) {
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'voice-agent', label: 'AI Voice Agent', icon: Mic, badge: 'LIVE' },
     { id: 'properties', label: 'Properties', icon: Building2 },
     { id: 'leads', label: 'Leads CRM', icon: Users },
     { id: 'appointments', label: 'Appointments', icon: CalendarCheck },
-    { id: 'call-history', label: 'Call History', icon: History },
+    { id: 'calls', label: 'Call History', icon: History },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: SettingsIcon },
   ];
 
@@ -126,6 +128,18 @@ export default function Sidebar({ activeTab, setActiveTab, collapsed, setCollaps
               </span>
               <span className="text-[10px] uppercase font-black text-[#111111] dark:text-[#FFDE59]">{darkMode ? 'ON' : 'OFF'}</span>
             </button>
+
+            {onLogout && (
+              <button
+                onClick={onLogout}
+                className="neo-btn bg-[#FF8A80]/30 dark:bg-[#FF8A80]/20 dark:border-[#E5E5E5] dark:text-[#F5F5F5] w-full py-1.5 px-3 flex items-center justify-between text-xs font-mono font-bold text-[#111111]"
+              >
+                <span className="flex items-center gap-2">
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>LOGOUT</span>
+                </span>
+              </button>
+            )}
           </>
         ) : (
           <button

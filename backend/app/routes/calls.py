@@ -12,6 +12,7 @@ import datetime
 import uuid
 from typing import List, Optional
 
+from app.auth import require_admin
 from app.database import get_db
 from app.models import CallSession, ChatMessage, Property, Lead, Appointment, CallRecord
 
@@ -260,7 +261,7 @@ def text_to_speech_stream(req: TTSRequest):
 
 
 @router.get("/metrics/latency")
-def get_latency_metrics():
+def get_latency_metrics(_admin=Depends(require_admin)):
     """Return real recorded latency statistics (avg, median, P95) for voice pipeline stages."""
     return {
         "backend_turn": _summarize_metric(_LATENCY_HISTORY["backend_turn_ms"]),
@@ -704,7 +705,8 @@ def end_call(session_id: str, background_tasks: BackgroundTasks, req: Optional[C
 def list_calls(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _admin=Depends(require_admin),
 ):
     """List all previous call sessions with status and summaries."""
     calls = (
@@ -717,7 +719,7 @@ def list_calls(
     return calls
 
 @router.get("/{session_id}", response_model=CallSessionDetailResponse)
-def get_call_details(session_id: str, db: Session = Depends(get_db)):
+def get_call_details(session_id: str, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     """Retrieve full transcript and profile for a specific call session."""
     session = db.query(CallSession).filter(CallSession.session_id == session_id).first()
     if not session:

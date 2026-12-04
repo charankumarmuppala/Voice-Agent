@@ -5,6 +5,7 @@ from typing import List, Optional
 import datetime
 import uuid
 
+from app.auth import require_admin
 from app.database import get_db
 from app.models import Appointment, Lead
 
@@ -57,7 +58,7 @@ def lead_to_dict(l: Lead) -> dict:
 
 # ─── GET /api/appointments ───────────────────────────────────────────────────
 @router.get("")
-def list_appointments(db: Session = Depends(get_db)):
+def list_appointments(db: Session = Depends(get_db), _admin=Depends(require_admin)):
     rows = db.query(Appointment).order_by(desc(Appointment.created_at)).all()
     return [appt_to_dict(a) for a in rows]
 
@@ -141,7 +142,7 @@ def create_appointment(payload: dict, db: Session = Depends(get_db)):
 
 # ─── GET /api/appointments/{appointment_id} ──────────────────────────────────
 @router.get("/{appointment_id}")
-def get_appointment(appointment_id: str, db: Session = Depends(get_db)):
+def get_appointment(appointment_id: str, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     a = db.query(Appointment).filter(
         Appointment.appointment_id == appointment_id
     ).first()
@@ -155,6 +156,6 @@ leads_router = APIRouter(prefix="/leads", tags=["Leads"])
 
 
 @leads_router.get("")
-def list_leads(db: Session = Depends(get_db)):
+def list_leads(db: Session = Depends(get_db), _admin=Depends(require_admin)):
     rows = db.query(Lead).order_by(desc(Lead.created_at)).all()
     return [lead_to_dict(l) for l in rows]

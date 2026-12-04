@@ -1,4 +1,58 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+const ADMIN_TOKEN_KEY = 'estatevoice_admin_token';
+
+export function getAdminToken() {
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAdminToken(token) {
+  try {
+    if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
+  } catch {}
+}
+
+export function clearAdminToken() {
+  try {
+    localStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {}
+}
+
+function authHeaders(extra = {}) {
+  const token = getAdminToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+export async function adminLogin(username, password) {
+  const res = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Invalid admin credentials');
+  }
+  const data = await res.json();
+  setAdminToken(data.access_token);
+  return data;
+}
+
+export async function fetchAdminMe() {
+  const token = getAdminToken();
+  if (!token) return null;
+  const res = await fetch(`${API_BASE_URL}/auth/me`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    clearAdminToken();
+    return null;
+  }
+  return await res.json();
+}
 
 /**
  * Fetch health status of the backend API
@@ -130,14 +184,26 @@ export async function endCall(sessionId, notes = '') {
 }
 
 export async function fetchCalls(page = 1, pageSize = 20) {
-  const res = await fetch(`${API_BASE_URL}/calls?page=${page}&page_size=${pageSize}`);
+  const res = await fetch(`${API_BASE_URL}/calls?page=${page}&page_size=${pageSize}`, {
+    headers: authHeaders()
+  });
   if (!res.ok) throw new Error(`Failed to fetch calls: ${res.statusText}`);
   return await res.json();
 }
 
 export async function fetchCallDetails(sessionId) {
-  const res = await fetch(`${API_BASE_URL}/calls/${sessionId}`);
+  const res = await fetch(`${API_BASE_URL}/calls/${sessionId}`, {
+    headers: authHeaders()
+  });
   if (!res.ok) throw new Error(`Failed to fetch call details: ${res.statusText}`);
+  return await res.json();
+}
+
+export async function fetchLatencyMetrics() {
+  const res = await fetch(`${API_BASE_URL}/calls/metrics/latency`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) throw new Error(`Failed to fetch latency metrics: ${res.statusText}`);
   return await res.json();
 }
 
@@ -145,7 +211,9 @@ export async function fetchCallDetails(sessionId) {
  * Appointments Endpoints
  */
 export async function fetchAppointments() {
-  const res = await fetch(`${API_BASE_URL}/appointments`);
+  const res = await fetch(`${API_BASE_URL}/appointments`, {
+    headers: authHeaders()
+  });
   if (!res.ok) throw new Error(`Failed to fetch appointments: ${res.statusText}`);
   return await res.json();
 }
@@ -164,7 +232,9 @@ export async function createAppointment(payload = {}) {
  * Leads Endpoints
  */
 export async function fetchLeads() {
-  const res = await fetch(`${API_BASE_URL}/leads`);
+  const res = await fetch(`${API_BASE_URL}/leads`, {
+    headers: authHeaders()
+  });
   if (!res.ok) throw new Error(`Failed to fetch leads: ${res.statusText}`);
   return await res.json();
 }

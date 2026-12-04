@@ -576,7 +576,38 @@ def handle_reschedule_turn(
     updated["rescheduled_just_now"] = False
     low = (current_message or "").lower().strip()
 
-    # 1. Retrieve existing appointment
+    # 1. Verify customer identity before accessing/modifying existing appointments
+    session_bound = bool(updated.get("appointment_id"))
+    if not session_bound and db is not None and session_id:
+        session_appt = find_customer_appointment(db=db, session_id=session_id)
+        if session_appt is not None:
+            session_bound = True
+            updated["appointment_id"] = session_appt.appointment_id
+
+    if not session_bound:
+        # Check if user provided phone/email in current message or already verified in profile
+        phone_m = re.search(r'(\+91[\s-]?)?[6-9]\d{9}', current_message or "")
+        email_m = re.search(r'\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b', current_message or "")
+        if phone_m:
+            digits = re.sub(r'\D', '', phone_m.group(0))
+            if len(digits) == 12 and digits.startswith("91"):
+                digits = digits[2:]
+            updated["customer_phone"] = f"+91 {digits}"
+            updated["identity_verified"] = True
+        elif email_m:
+            updated["customer_email"] = email_m.group(1).lower()
+            updated["identity_verified"] = True
+
+        if not updated.get("identity_verified") and not (updated.get("phone_confirmed") or updated.get("email_confirmed")):
+            updated["reschedule_active"] = True
+            updated["conv_state"] = "VERIFY_IDENTITY"
+            return {
+                "reply": "For your security, could you please share your registered 10-digit phone number or email address so I can verify your appointment?",
+                "profile": updated,
+                "next_action": "VERIFY_IDENTITY",
+            }
+
+    # 2. Retrieve existing appointment
     appt = find_customer_appointment(
         db=db,
         session_id=session_id,

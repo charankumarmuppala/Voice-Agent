@@ -12,6 +12,7 @@ from app.routes.calls import router as calls_router
 from app.routes.voice import router as voice_router
 from app.routes.appointments import router as appointments_router
 from app.routes.appointments import leads_router
+from app.routes.auth import router as auth_router
 
 
 @asynccontextmanager
@@ -48,6 +49,7 @@ app.add_middleware(
 )
 
 # Include routers with prefix /api
+app.include_router(auth_router, prefix="/api")
 app.include_router(properties_router, prefix="/api")
 app.include_router(calls_router, prefix="/api")
 app.include_router(voice_router, prefix="/api")
