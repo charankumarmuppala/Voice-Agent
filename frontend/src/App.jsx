@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import Navbar from './components/Navbar';
 import CustomerVoice from './pages/CustomerVoice';
 import AdminLogin from './pages/AdminLogin';
+import NotFound from './pages/NotFound';
 import Dashboard from './pages/Dashboard';
 import VoiceAgent from './pages/VoiceAgent';
 import Properties from './pages/Properties';
@@ -25,26 +26,33 @@ const DASHBOARD_SUBROUTES = new Set([
 
 function normalizeLegacyAdminPath(pathname) {
   if (!pathname.startsWith('/admin')) return null;
-  const sub = pathname.replace(/^\/admin\/?/, '').split('/')[0];
-  if (!sub || sub === 'dashboard') return '/dashboard';
-  if (sub === 'login') return '/login';
-  if (DASHBOARD_SUBROUTES.has(sub)) return `/dashboard/${sub}`;
-  return '/dashboard';
+  const rest = pathname.replace(/^\/admin\/?/, '');
+  if (!rest || rest === 'dashboard' || rest === 'dashboard/') return '/dashboard';
+  if (rest === 'login' || rest === 'login/') return '/login';
+  return `/dashboard/${rest}`;
 }
 
-function isProtectedRoute(pathname) {
-  return pathname === '/login' || pathname === '/dashboard' || pathname.startsWith('/dashboard/') || pathname.startsWith('/admin');
-}
-
-function getDashboardTabFromPath(pathname) {
-  if (pathname === '/login') return 'login';
-  if (pathname === '/dashboard' || pathname === '/dashboard/') return 'dashboard';
-  if (pathname.startsWith('/dashboard/')) {
-    const sub = pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
-    if (DASHBOARD_SUBROUTES.has(sub)) return sub;
-    return 'dashboard';
+function matchRoute(pathname) {
+  const clean = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
+  if (clean === '/') return { type: 'public_voice' };
+  if (clean === '/login') return { type: 'login' };
+  if (clean === '/dashboard') return { type: 'dashboard', tab: 'dashboard' };
+  if (clean.startsWith('/dashboard/')) {
+    const rest = clean.slice('/dashboard/'.length);
+    if (DASHBOARD_SUBROUTES.has(rest)) {
+      return { type: 'dashboard', tab: rest };
+    }
+    return { type: 'dashboard_not_found' };
   }
-  return null;
+  if (clean.startsWith('/admin')) {
+    return { type: 'legacy_admin' };
+  }
+  return { type: 'not_found' };
+}
+
+function isProtectedPath(pathname) {
+  const m = matchRoute(pathname);
+  return m.type === 'login' || m.type === 'dashboard' || m.type === 'dashboard_not_found' || m.type === 'legacy_admin';
 }
 
 export default function App() {
@@ -102,7 +110,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     async function verifyAuth() {
-      if (!isProtectedRoute(pathname)) {
+      if (!isProtectedPath(pathname)) {
         if (active) setAuthChecked(true);
         return;
       }
@@ -131,9 +139,8 @@ export default function App() {
     }
   }
 
-  // Handle legacy /admin/* redirects if navigated programmatically
   const legacyRedirect = normalizeLegacyAdminPath(pathname);
-  const activeTab = getDashboardTabFromPath(pathname);
+  const route = matchRoute(pathname);
 
   useEffect(() => {
     if (legacyRedirect) {
@@ -143,19 +150,24 @@ export default function App() {
   }, [legacyRedirect]);
 
   useEffect(() => {
-    if (!authChecked || !isProtectedRoute(pathname) || legacyRedirect) return;
-    if (adminUser && activeTab === 'login') {
+    if (!authChecked || !isProtectedPath(pathname) || legacyRedirect) return;
+    if (adminUser && route.type === 'login') {
       window.history.replaceState({}, '', '/dashboard');
       setPathname('/dashboard');
-    } else if (!adminUser && activeTab !== 'login') {
+    } else if (!adminUser && route.type !== 'login') {
       window.history.replaceState({}, '', '/login');
       setPathname('/login');
     }
-  }, [authChecked, adminUser, activeTab, pathname, legacyRedirect]);
+  }, [authChecked, adminUser, route.type, pathname, legacyRedirect]);
 
-  // Public customer route: '/'
-  if (!isProtectedRoute(pathname)) {
+  // Public customer voice assistant: '/'
+  if (route.type === 'public_voice') {
     return <CustomerVoice darkMode={darkMode} setDarkMode={setDarkMode} />;
+  }
+
+  // Unknown public routes: render custom 404 without redirecting to '/'
+  if (route.type === 'not_found') {
+    return <NotFound darkMode={darkMode} onBackHome={() => navigate('/')} />;
   }
 
   if (!authChecked || legacyRedirect) {
@@ -166,7 +178,7 @@ export default function App() {
     );
   }
 
-  if (activeTab === 'login' || !adminUser) {
+  if (route.type === 'login' || !adminUser) {
     return (
       <AdminLogin
         darkMode={darkMode}
@@ -177,6 +189,13 @@ export default function App() {
       />
     );
   }
+
+  // Invalid /dashboard/* subroutes (after auth check): render custom 404
+  if (route.type === 'dashboard_not_found') {
+    return <NotFound darkMode={darkMode} onBackHome={() => navigate('/')} />;
+  }
+
+  const activeTab = route.tab;
 
   function handleScheduleVisitFromCard(prop) {
     setSelectedPropertyForVisit(prop);
