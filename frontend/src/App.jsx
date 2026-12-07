@@ -13,8 +13,7 @@ import Analytics from './pages/Analytics';
 import Settings from './pages/Settings';
 import { fetchAdminMe, adminLogout, getAdminToken } from './services/api';
 
-const ADMIN_ROUTES = new Set([
-  'dashboard',
+const DASHBOARD_SUBROUTES = new Set([
   'voice-agent',
   'properties',
   'leads',
@@ -24,17 +23,40 @@ const ADMIN_ROUTES = new Set([
   'settings',
 ]);
 
-function getAdminTabFromPath(pathname) {
+function normalizeLegacyAdminPath(pathname) {
   if (!pathname.startsWith('/admin')) return null;
   const sub = pathname.replace(/^\/admin\/?/, '').split('/')[0];
-  if (!sub) return 'dashboard';
-  if (sub === 'login') return 'login';
-  if (ADMIN_ROUTES.has(sub)) return sub;
-  return 'dashboard';
+  if (!sub || sub === 'dashboard') return '/dashboard';
+  if (sub === 'login') return '/login';
+  if (DASHBOARD_SUBROUTES.has(sub)) return `/dashboard/${sub}`;
+  return '/dashboard';
+}
+
+function isProtectedRoute(pathname) {
+  return pathname === '/login' || pathname === '/dashboard' || pathname.startsWith('/dashboard/') || pathname.startsWith('/admin');
+}
+
+function getDashboardTabFromPath(pathname) {
+  if (pathname === '/login') return 'login';
+  if (pathname === '/dashboard' || pathname === '/dashboard/') return 'dashboard';
+  if (pathname.startsWith('/dashboard/')) {
+    const sub = pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
+    if (DASHBOARD_SUBROUTES.has(sub)) return sub;
+    return 'dashboard';
+  }
+  return null;
 }
 
 export default function App() {
-  const [pathname, setPathname] = useState(() => window.location.pathname || '/');
+  const [pathname, setPathname] = useState(() => {
+    const raw = window.location.pathname || '/';
+    const mapped = normalizeLegacyAdminPath(raw);
+    if (mapped) {
+      window.history.replaceState({}, '', mapped);
+      return mapped;
+    }
+    return raw;
+  });
   const [collapsed, setCollapsed] = useState(false);
   const [selectedPropertyForVisit, setSelectedPropertyForVisit] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -51,7 +73,16 @@ export default function App() {
   });
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname || '/');
+    const onPopState = () => {
+      const raw = window.location.pathname || '/';
+      const mapped = normalizeLegacyAdminPath(raw);
+      if (mapped) {
+        window.history.replaceState({}, '', mapped);
+        setPathname(mapped);
+      } else {
+        setPathname(raw);
+      }
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -71,7 +102,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     async function verifyAuth() {
-      if (!pathname.startsWith('/admin')) {
+      if (!isProtectedRoute(pathname)) {
         if (active) setAuthChecked(true);
         return;
       }
@@ -100,25 +131,34 @@ export default function App() {
     }
   }
 
-  // Public customer route: ONLY '/'
-  if (!pathname.startsWith('/admin')) {
+  // Handle legacy /admin/* redirects if navigated programmatically
+  const legacyRedirect = normalizeLegacyAdminPath(pathname);
+  const activeTab = getDashboardTabFromPath(pathname);
+
+  useEffect(() => {
+    if (legacyRedirect) {
+      window.history.replaceState({}, '', legacyRedirect);
+      setPathname(legacyRedirect);
+    }
+  }, [legacyRedirect]);
+
+  useEffect(() => {
+    if (!authChecked || !isProtectedRoute(pathname) || legacyRedirect) return;
+    if (adminUser && activeTab === 'login') {
+      window.history.replaceState({}, '', '/dashboard');
+      setPathname('/dashboard');
+    } else if (!adminUser && activeTab !== 'login') {
+      window.history.replaceState({}, '', '/login');
+      setPathname('/login');
+    }
+  }, [authChecked, adminUser, activeTab, pathname, legacyRedirect]);
+
+  // Public customer route: '/'
+  if (!isProtectedRoute(pathname)) {
     return <CustomerVoice darkMode={darkMode} setDarkMode={setDarkMode} />;
   }
 
-  const adminTab = getAdminTabFromPath(pathname);
-
-  useEffect(() => {
-    if (!authChecked || !pathname.startsWith('/admin')) return;
-    if (adminUser && adminTab === 'login') {
-      window.history.replaceState({}, '', '/admin/dashboard');
-      setPathname('/admin/dashboard');
-    } else if (!adminUser && adminTab !== 'login') {
-      window.history.replaceState({}, '', '/admin/login');
-      setPathname('/admin/login');
-    }
-  }, [authChecked, adminUser, adminTab, pathname]);
-
-  if (!authChecked) {
+  if (!authChecked || legacyRedirect) {
     return (
       <div className="min-h-screen bg-neo-grid bg-[#FFFDF5] dark:bg-[#121212] text-[#111111] dark:text-[#F5F5F5] flex items-center justify-center text-sm font-mono font-bold">
         Verifying administrator session...
@@ -126,13 +166,13 @@ export default function App() {
     );
   }
 
-  if (adminTab === 'login' || !adminUser) {
+  if (activeTab === 'login' || !adminUser) {
     return (
       <AdminLogin
         darkMode={darkMode}
         onLoginSuccess={(data) => {
           setAdminUser({ email: data.email, role: data.role });
-          navigate('/admin/dashboard');
+          navigate('/dashboard');
         }}
       />
     );
@@ -140,17 +180,21 @@ export default function App() {
 
   function handleScheduleVisitFromCard(prop) {
     setSelectedPropertyForVisit(prop);
-    navigate('/admin/appointments');
+    navigate('/dashboard/appointments');
   }
 
   function handleSetActiveTab(tabId) {
-    navigate(`/admin/${tabId}`);
+    if (tabId === 'dashboard') {
+      navigate('/dashboard');
+    } else {
+      navigate(`/dashboard/${tabId}`);
+    }
   }
 
   async function handleLogout() {
     await adminLogout();
     setAdminUser(null);
-    navigate('/admin/login');
+    navigate('/login');
   }
 
   const titles = {
@@ -167,7 +211,7 @@ export default function App() {
   return (
     <div className={`flex h-screen bg-neo-grid bg-[#FFFDF5] dark:bg-[#121212] text-[#111111] dark:text-[#F5F5F5] font-sans overflow-hidden ${darkMode ? 'dark' : ''}`}>
       <Sidebar
-        activeTab={adminTab}
+        activeTab={activeTab}
         setActiveTab={handleSetActiveTab}
         collapsed={collapsed}
         setCollapsed={setCollapsed}
@@ -178,20 +222,20 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-transparent">
         <Navbar
-          activeTabTitle={titles[adminTab] || 'EstateVoice Admin'}
+          activeTabTitle={titles[activeTab] || 'EstateVoice Dashboard'}
           darkMode={darkMode}
           setDarkMode={setDarkMode}
         />
 
         <main className="flex-1 overflow-y-auto">
-          {adminTab === 'dashboard' && <Dashboard setActiveTab={handleSetActiveTab} darkMode={darkMode} />}
-          {adminTab === 'voice-agent' && <VoiceAgent darkMode={darkMode} />}
-          {adminTab === 'properties' && <Properties onScheduleVisit={handleScheduleVisitFromCard} darkMode={darkMode} />}
-          {adminTab === 'leads' && <Leads onScheduleVisit={handleScheduleVisitFromCard} darkMode={darkMode} />}
-          {adminTab === 'appointments' && <Appointments initialProperty={selectedPropertyForVisit} darkMode={darkMode} />}
-          {adminTab === 'calls' && <CallHistory darkMode={darkMode} />}
-          {adminTab === 'analytics' && <Analytics darkMode={darkMode} />}
-          {adminTab === 'settings' && <Settings darkMode={darkMode} setDarkMode={setDarkMode} />}
+          {activeTab === 'dashboard' && <Dashboard setActiveTab={handleSetActiveTab} darkMode={darkMode} />}
+          {activeTab === 'voice-agent' && <VoiceAgent darkMode={darkMode} />}
+          {activeTab === 'properties' && <Properties onScheduleVisit={handleScheduleVisitFromCard} darkMode={darkMode} />}
+          {activeTab === 'leads' && <Leads onScheduleVisit={handleScheduleVisitFromCard} darkMode={darkMode} />}
+          {activeTab === 'appointments' && <Appointments initialProperty={selectedPropertyForVisit} darkMode={darkMode} />}
+          {activeTab === 'calls' && <CallHistory darkMode={darkMode} />}
+          {activeTab === 'analytics' && <Analytics darkMode={darkMode} />}
+          {activeTab === 'settings' && <Settings darkMode={darkMode} setDarkMode={setDarkMode} />}
         </main>
       </div>
     </div>
