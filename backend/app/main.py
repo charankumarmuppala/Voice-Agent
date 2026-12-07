@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import os
 
+from app.auth import ensure_initial_admin
 from app.config import settings
 from app.database import engine, Base, SessionLocal
 from app.models import Property
@@ -21,6 +22,7 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
+        ensure_initial_admin(db)
         count = db.query(Property).count()
         if count == 0:
             print("Database empty. Running seed...")

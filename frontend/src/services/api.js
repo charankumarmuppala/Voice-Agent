@@ -31,11 +31,11 @@ function authHeaders(extra = {}) {
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
-export async function adminLogin(username, password) {
+export async function adminLogin(email, password) {
   const res = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password })
+    body: JSON.stringify({ email, password })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -44,6 +44,19 @@ export async function adminLogin(username, password) {
   const data = await res.json();
   setAdminToken(data.access_token);
   return data;
+}
+
+export async function adminLogout() {
+  const token = getAdminToken();
+  try {
+    if (token) {
+      await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        headers: authHeaders()
+      });
+    }
+  } catch {}
+  clearAdminToken();
 }
 
 export async function fetchAdminMe() {

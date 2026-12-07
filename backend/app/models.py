@@ -169,6 +169,25 @@ class CallRecord(Base):
     outcome = Column(String(100), default="Visit Scheduled")
     created_at = Column(DateTime, default=utcnow)
 
+class AdminUser(Base):
+    __tablename__ = "admin_users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(150), unique=True, index=True, nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    role = Column(String(50), default="admin", nullable=False)
+    is_active = Column(Integer, default=1, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String(64), unique=True, index=True, nullable=False)
+    revoked_at = Column(DateTime, default=utcnow)
+
+
 # Aliases for alternative naming conventions
 ConversationSession = CallSession
 ConversationMessage = ChatMessage

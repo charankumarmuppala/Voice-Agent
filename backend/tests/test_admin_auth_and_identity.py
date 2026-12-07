@@ -11,10 +11,11 @@ BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from app.auth import hash_password, verify_password
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
-from app.models import Appointment, CallSession, Lead
+from app.models import AdminUser, Appointment, CallSession, Lead, RevokedToken
 from app.services.gemini_service import gemini_sales_service
 
 
@@ -50,18 +51,36 @@ class TestAdminAuthAndIdentity(unittest.TestCase):
 
     def setUp(self):
         self.db = self.TestingSessionLocal()
+        self.db.query(RevokedToken).delete()
+        self.db.query(AdminUser).delete()
         self.db.query(Appointment).delete()
         self.db.query(CallSession).delete()
         self.db.query(Lead).delete()
         self.db.commit()
         self._orig_get_client = gemini_sales_service.get_client
         gemini_sales_service.get_client = lambda: None
+        self._orig_email = settings.ADMIN_EMAIL
+        self._orig_pw = settings.ADMIN_PASSWORD
+        settings.ADMIN_EMAIL = "admin@dreamspace-test.com"
+        settings.ADMIN_PASSWORD = "TestAdmin#Secure2026"
 
     def tearDown(self):
+        settings.ADMIN_EMAIL = self._orig_email
+        settings.ADMIN_PASSWORD = self._orig_pw
         gemini_sales_service.get_client = self._orig_get_client
         self.db.close()
 
-    def test_01_protected_admin_endpoints_require_auth(self):
+    def test_01_protected_admin_endpoints_auth_hash_logout_and_public_voice(self):
+        # Password hashing check
+        pw_hash = hash_password(settings.ADMIN_PASSWORD)
+        self.assertTrue(pw_hash.startswith("pbkdf2_sha256$"))
+        self.assertTrue(verify_password(settings.ADMIN_PASSWORD, pw_hash))
+        self.assertFalse(verify_password("wrong", pw_hash))
+
+        # No public registration endpoint
+        r_reg = self.client.post("/api/auth/register", json={"email": "hacker@x.com", "password": "123"})
+        self.assertIn(r_reg.status_code, (404, 405))
+
         for path in [
             "/api/auth/me",
             "/api/calls",
@@ -73,22 +92,38 @@ class TestAdminAuthAndIdentity(unittest.TestCase):
             self.assertEqual(r.status_code, 401, f"Expected 401 on {path}, got {r.status_code}")
 
         # Bad login
-        r_bad = self.client.post("/api/auth/login", json={"username": settings.ADMIN_USERNAME, "password": "wrong-password"})
+        r_bad = self.client.post("/api/auth/login", json={"email": settings.ADMIN_EMAIL, "password": "wrong-password"})
         self.assertEqual(r_bad.status_code, 401)
 
         # Tampered token
         r_tamper = self.client.get("/api/appointments", headers={"Authorization": "Bearer invalid.token"})
         self.assertEqual(r_tamper.status_code, 401)
 
-        # Valid login
-        r_ok = self.client.post("/api/auth/login", json={"username": settings.ADMIN_USERNAME, "password": settings.ADMIN_PASSWORD})
+        # Valid login initializes AdminUser with hashed password from env
+        r_ok = self.client.post("/api/auth/login", json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD})
         self.assertEqual(r_ok.status_code, 200)
         token = r_ok.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
+        db_admin = self.db.query(AdminUser).filter(AdminUser.email == settings.ADMIN_EMAIL).first()
+        self.assertIsNotNone(db_admin)
+        self.assertNotEqual(db_admin.password_hash, settings.ADMIN_PASSWORD)
 
         for path in ["/api/auth/me", "/api/calls", "/api/calls/metrics/latency", "/api/appointments", "/api/leads"]:
             r = self.client.get(path, headers=headers)
             self.assertEqual(r.status_code, 200, f"Expected 200 on {path}, got {r.status_code}")
+
+        # Customer voice endpoints remain publicly accessible without auth
+        r_start = self.client.post("/api/calls/start", json={"language": "English"})
+        self.assertEqual(r_start.status_code, 200)
+        sid = r_start.json()["session_id"]
+        r_msg = self.client.post(f"/api/calls/{sid}/message", json={"message": "My name is Kiran"})
+        self.assertEqual(r_msg.status_code, 200)
+
+        # Logout revokes token server-side
+        r_out = self.client.post("/api/auth/logout", headers=headers)
+        self.assertEqual(r_out.status_code, 200)
+        r_after_logout = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(r_after_logout.status_code, 401)
 
     def test_02_reschedule_in_new_session_requires_identity_verification(self):
         try:

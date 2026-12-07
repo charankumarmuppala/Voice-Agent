@@ -33,9 +33,10 @@ class Settings(BaseSettings):
     COMPANY_EMAIL: str = "sales@dreamspacerealty.com"
     COMPANY_ADDRESS: str = "Level 4, UB City, Vittal Mallya Road, Bangalore - 560001"
 
-    # Admin Authentication
-    ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "DreamSpace@2026"
+    # Admin Authentication (set via environment variables, never hardcoded)
+    ADMIN_EMAIL: str = ""
+    ADMIN_PASSWORD: str = ""
+    ADMIN_PASSWORD_HASH: str = ""
     ADMIN_SECRET_KEY: str = ""
 
     @property

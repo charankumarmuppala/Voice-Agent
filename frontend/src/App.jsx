@@ -11,7 +11,7 @@ import Appointments from './pages/Appointments';
 import CallHistory from './pages/CallHistory';
 import Analytics from './pages/Analytics';
 import Settings from './pages/Settings';
-import { fetchAdminMe, clearAdminToken, getAdminToken } from './services/api';
+import { fetchAdminMe, adminLogout, getAdminToken } from './services/api';
 
 const ADMIN_ROUTES = new Set([
   'dashboard',
@@ -107,9 +107,20 @@ export default function App() {
 
   const adminTab = getAdminTabFromPath(pathname);
 
+  useEffect(() => {
+    if (!authChecked || !pathname.startsWith('/admin')) return;
+    if (adminUser && adminTab === 'login') {
+      window.history.replaceState({}, '', '/admin/dashboard');
+      setPathname('/admin/dashboard');
+    } else if (!adminUser && adminTab !== 'login') {
+      window.history.replaceState({}, '', '/admin/login');
+      setPathname('/admin/login');
+    }
+  }, [authChecked, adminUser, adminTab, pathname]);
+
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#070B14] text-slate-300 flex items-center justify-center text-sm font-mono">
+      <div className="min-h-screen bg-neo-grid bg-[#FFFDF5] dark:bg-[#121212] text-[#111111] dark:text-[#F5F5F5] flex items-center justify-center text-sm font-mono font-bold">
         Verifying administrator session...
       </div>
     );
@@ -120,7 +131,7 @@ export default function App() {
       <AdminLogin
         darkMode={darkMode}
         onLoginSuccess={(data) => {
-          setAdminUser({ username: data.username, role: data.role });
+          setAdminUser({ email: data.email, role: data.role });
           navigate('/admin/dashboard');
         }}
       />
@@ -136,8 +147,8 @@ export default function App() {
     navigate(`/admin/${tabId}`);
   }
 
-  function handleLogout() {
-    clearAdminToken();
+  async function handleLogout() {
+    await adminLogout();
     setAdminUser(null);
     navigate('/admin/login');
   }
